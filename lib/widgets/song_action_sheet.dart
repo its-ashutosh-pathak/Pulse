@@ -141,6 +141,15 @@ class _SongActionSheetState extends ConsumerState<SongActionSheet> {
               onTap: () {
                 ref.read(audioProvider.notifier).addToQueue(widget.song);
                 Navigator.pop(context);
+                ToastUtils.show(
+                  navigatorKey.currentContext,
+                  '"${widget.song.title}" added to queue',
+                  action: const Icon(
+                    LucideIcons.listMusic,
+                    size: 16,
+                    color: Color(0xFF1DB954),
+                  ),
+                );
               },
             ),
             _ActionItem(

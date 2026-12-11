@@ -8,12 +8,18 @@ import '../local/download_db.dart';
 import '../../services/ytmusic_api.dart';
 import '../../services/stream_extractor.dart';
 import '../../services/ytmusic_parser.dart';
+import '../../services/kugou_lyrics_service.dart';
 import 'package:dio/dio.dart';
 import 'dart:async';
 
 /// Music API service — now acts as a bridge to the client-side YtMusicApi.
 class MusicApi {
   final YtMusicApi _api = YtMusicApi();
+  final KugouLyricsService _kugouLyrics = KugouLyricsService();
+  final Dio _lrclibDio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 10),
+    receiveTimeout: const Duration(seconds: 15),
+  ));
 
   static bool _isFetchingLyrics = false;
   static final List<Completer<void>> _lyricsQueue = [];
@@ -129,7 +135,12 @@ class MusicApi {
     throw UnimplementedError('Streaming is now direct-to-client asynchronously. Use extractStreamUrl(videoId).');
   }
 
-  /// Get lyrics by song metadata — preferred method.
+  /// Get lyrics using a multi-tier fallback hierarchy:
+  /// 1. SQLite Local Cache (Instant)
+  /// 2. LRCLIB (Clean Pristine Synced Lyrics)
+  /// 3. Kugou (Massive Synced Lyrics Catalog)
+  /// 4. YouTube Music InnerTube (100% accurate official plain lyrics via videoId)
+  /// 5. LRCLIB Plain Text Fallback
   Future<Lyrics?> getLyricsBySong(Song song) async {
     try {
       // 1. Check local cache first
@@ -140,73 +151,102 @@ class MusicApi {
 
       await _acquireLyricsLock();
       try {
-        await Future.delayed(const Duration(milliseconds: 1500));
+        final cleanTitle = song.title
+            .replaceAll(
+              RegExp(
+                r'\s*[\(\[](official|music video|lyric|audio|video|feat\.|ft\.).*?[\)\]]',
+                caseSensitive: false,
+              ),
+              '',
+            )
+            .trim();
 
-        final dio = Dio(BaseOptions(
-          connectTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 300),
-      ));
-      
-      // Clean YouTube-specific tags from title (e.g. "Song (Official Audio)", "Song [Music Video]")
-      final cleanTitle = song.title.replaceAll(RegExp(r'\s*[\(\[](official|music video|lyric|audio|video|feat\.|ft\.).*?[\)\]]', caseSensitive: false), '').trim();
-      
+        Lyrics? plainLrcFallback;
+
+        // ── Priority 1: LRCLIB (Synced) ──
+        final lrcResult = await _fetchFromLrclib(cleanTitle, song.artist, song.duration);
+        if (lrcResult != null) {
+          if (lrcResult.isSynced) {
+            await DownloadDb.instance.cacheLyrics(song.videoId, lrcResult.toJson());
+            return lrcResult;
+          }
+          plainLrcFallback = lrcResult;
+        }
+
+        // ── Priority 2: Kugou (Synced) ──
+        final kugouResult = await _kugouLyrics.getLyrics(
+          cleanTitle,
+          song.artist,
+          duration: song.duration,
+        );
+        if (kugouResult != null && kugouResult.isSynced) {
+          await DownloadDb.instance.cacheLyrics(song.videoId, kugouResult.toJson());
+          return kugouResult;
+        }
+
+        // ── Priority 3: YouTube Music Official Plain Lyrics (via videoId) ──
+        final ytPlain = await _api.getLyrics(song.videoId);
+        if (ytPlain != null && ytPlain.trim().isNotEmpty) {
+          final ytLyrics = Lyrics(
+            plainText: ytPlain.trim(),
+            source: 'youtube_music',
+            isSynced: false,
+          );
+          await DownloadDb.instance.cacheLyrics(song.videoId, ytLyrics.toJson());
+          return ytLyrics;
+        }
+
+        // ── Priority 4: LRCLIB Plain Text Fallback ──
+        if (plainLrcFallback != null) {
+          await DownloadDb.instance.cacheLyrics(song.videoId, plainLrcFallback.toJson());
+          return plainLrcFallback;
+        }
+
+        // ── Priority 5: Kugou Plain Text Fallback (if any) ──
+        if (kugouResult != null &&
+            kugouResult.plainText != null &&
+            kugouResult.plainText!.isNotEmpty) {
+          await DownloadDb.instance.cacheLyrics(song.videoId, kugouResult.toJson());
+          return kugouResult;
+        }
+
+        return null;
+      } finally {
+        _releaseLyricsLock();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Helper to fetch and parse lyrics from LRCLIB.
+  Future<Lyrics?> _fetchFromLrclib(String cleanTitle, String artist, int duration) async {
+    try {
+      await Future.delayed(const Duration(milliseconds: 500));
+
       final trackName = Uri.encodeComponent(cleanTitle);
-      final artistName = Uri.encodeComponent(song.artist);
-      final q = Uri.encodeComponent('$cleanTitle ${song.artist}');
-      final duration = song.duration; // It's already in seconds!
+      final artistName = Uri.encodeComponent(artist);
+      final q = Uri.encodeComponent('$cleanTitle $artist');
 
-      // Try exact match first
-      // Do NOT include album_name as YouTube Music album metadata often differs from LRCLIB/Spotify metadata
+      // 1. Try exact match first
       String url = 'https://lrclib.net/api/get?track_name=$trackName&artist_name=$artistName';
       if (duration > 0) url += '&duration=$duration';
 
-      final res = await dio.get(url,
-          options: Options(
-            headers: {'User-Agent': 'Pulse Music App v1.0'},
-            validateStatus: (status) => status != null && status < 500,
-          ));
+      final res = await _lrclibDio.get(
+        url,
+        options: Options(
+          headers: {'User-Agent': 'Pulse Music App v1.0'},
+          validateStatus: (status) => status != null && status < 500,
+        ),
+      );
 
       if (res.statusCode == 200 && res.data is Map<String, dynamic>) {
-        final data = res.data as Map<String, dynamic>;
-        final syncedLyrics = data['syncedLyrics'] as String?;
-        final plainLyrics = data['plainLyrics'] as String?;
-
-        if (syncedLyrics != null && syncedLyrics.isNotEmpty) {
-          // Parse synced lyrics format: [mm:ss.xx] text
-          final lines = <SyncedLine>[];
-          for (final line in syncedLyrics.split('\n')) {
-            final match = RegExp(r'\[(\d+):(\d+\.\d+)\]\s*(.*)').firstMatch(line);
-            if (match != null) {
-              final minutes = int.parse(match.group(1)!);
-              final seconds = double.parse(match.group(2)!);
-              final text = match.group(3) ?? '';
-              lines.add(SyncedLine(
-                timestamp: minutes * 60.0 + seconds,
-                text: text,
-              ));
-            }
-          }
-          if (lines.isNotEmpty) {
-            return Lyrics(
-              syncedLines: lines,
-              plainText: plainLyrics,
-              source: 'lrclib',
-              isSynced: true,
-            );
-          }
-        }
-
-        if (plainLyrics != null && plainLyrics.isNotEmpty) {
-          return Lyrics(
-            plainText: plainLyrics,
-            source: 'lrclib',
-            isSynced: false,
-          );
-        }
+        final parsed = _parseLrclibData(res.data as Map<String, dynamic>);
+        if (parsed != null) return parsed;
       }
 
-      // Fallback: search endpoint
-      final searchRes = await dio.get(
+      // 2. Fallback to search endpoint
+      final searchRes = await _lrclibDio.get(
         'https://lrclib.net/api/search?q=$q',
         options: Options(
           headers: {'User-Agent': 'Pulse Music App v1.0'},
@@ -214,38 +254,53 @@ class MusicApi {
         ),
       );
 
-      if (searchRes.statusCode == 200 && searchRes.data is List && (searchRes.data as List).isNotEmpty) {
+      if (searchRes.statusCode == 200 &&
+          searchRes.data is List &&
+          (searchRes.data as List).isNotEmpty) {
         final first = (searchRes.data as List).first as Map<String, dynamic>;
-        final syncedLyrics = first['syncedLyrics'] as String?;
-        final plainLyrics = first['plainLyrics'] as String?;
+        return _parseLrclibData(first);
+      }
+    } catch (_) {}
+    return null;
+  }
 
-        if (syncedLyrics != null && syncedLyrics.isNotEmpty) {
-          final lines = <SyncedLine>[];
-          for (final line in syncedLyrics.split('\n')) {
-            final match = RegExp(r'\[(\d+):(\d+\.\d+)\]\s*(.*)').firstMatch(line);
-            if (match != null) {
-              final minutes = int.parse(match.group(1)!);
-              final seconds = double.parse(match.group(2)!);
-              lines.add(SyncedLine(timestamp: minutes * 60.0 + seconds, text: match.group(3) ?? ''));
-            }
-          }
-          if (lines.isNotEmpty) {
-            return Lyrics(syncedLines: lines, plainText: plainLyrics, source: 'lrclib', isSynced: true);
-          }
-        }
+  Lyrics? _parseLrclibData(Map<String, dynamic> data) {
+    final syncedLyrics = data['syncedLyrics'] as String?;
+    final plainLyrics = data['plainLyrics'] as String?;
 
-        if (plainLyrics != null && plainLyrics.isNotEmpty) {
-          return Lyrics(plainText: plainLyrics, source: 'lrclib', isSynced: false);
+    if (syncedLyrics != null && syncedLyrics.isNotEmpty) {
+      final lines = <SyncedLine>[];
+      for (final line in syncedLyrics.split('\n')) {
+        final match = RegExp(r'\[(\d+):(\d+\.?\d*)\]\s*(.*)').firstMatch(line);
+        if (match != null) {
+          final minutes = int.tryParse(match.group(1)!);
+          final seconds = double.tryParse(match.group(2)!);
+          if (minutes == null || seconds == null) continue;
+          final text = match.group(3) ?? '';
+          lines.add(SyncedLine(
+            timestamp: minutes * 60.0 + seconds,
+            text: text,
+          ));
         }
       }
-
-      return null;
-      } finally {
-        _releaseLyricsLock();
+      if (lines.isNotEmpty) {
+        return Lyrics(
+          syncedLines: lines,
+          plainText: plainLyrics,
+          source: 'lrclib',
+          isSynced: true,
+        );
       }
-    } catch (_) {
-      return null;
     }
+
+    if (plainLyrics != null && plainLyrics.isNotEmpty) {
+      return Lyrics(
+        plainText: plainLyrics,
+        source: 'lrclib',
+        isSynced: false,
+      );
+    }
+    return null;
   }
 
   /// Get watch-next / radio queue.

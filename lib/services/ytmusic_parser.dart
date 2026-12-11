@@ -693,5 +693,43 @@ class YtMusicParser {
     // Skip first item — it's the currently-playing song in watchNext responses
     return results.length > 1 ? results.sublist(1) : results;
   }
+
+  /// Extracts the lyrics browseId (starting with MPLYt...) from watchNext tabs.
+  static String? extractLyricsBrowseId(Map<String, dynamic> data) {
+    final tabs = data['contents']
+            ?['singleColumnMusicWatchNextResultsRenderer']
+            ?['tabbedRenderer']
+            ?['watchNextTabbedResultsRenderer']
+            ?['tabs'] as List? ??
+        [];
+    for (final tab in tabs) {
+      final tabRenderer = tab['tabRenderer'];
+      if (tabRenderer == null) continue;
+      final endpoint = tabRenderer['endpoint']?['browseEndpoint'];
+      final browseId = endpoint?['browseId']?.toString();
+      if (browseId != null && browseId.startsWith('MPLYt')) {
+        return browseId;
+      }
+    }
+    return null;
+  }
+
+  /// Parses plain-text lyrics from YouTube Music browse response.
+  static String? parseLyrics(Map<String, dynamic> data) {
+    final contents = data['contents']
+            ?['sectionListRenderer']
+            ?['contents'] as List? ??
+        [];
+    for (final item in contents) {
+      final shelf = item['musicDescriptionShelfRenderer'];
+      if (shelf != null) {
+        final runs = shelf['description']?['runs'] as List?;
+        if (runs != null && runs.isNotEmpty) {
+          return runs.map((r) => r['text']?.toString() ?? '').join('');
+        }
+      }
+    }
+    return null;
+  }
 }
 

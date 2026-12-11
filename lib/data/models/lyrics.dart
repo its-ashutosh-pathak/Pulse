@@ -2,7 +2,7 @@
 class Lyrics {
   final String? plainText;
   final List<SyncedLine>? syncedLines;
-  final String source; // 'lrclib', 'musixmatch', 'genius', 'youtube_music'
+  final String source; // 'lrclib', 'kugou', 'musixmatch', 'genius', 'youtube_music'
   final bool isSynced;
 
   const Lyrics({

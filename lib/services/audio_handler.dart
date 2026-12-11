@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:media_kit/media_kit.dart';
 import 'wakelock_manager.dart';
@@ -87,7 +88,54 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
+  static const MethodChannel _audioFocusChannel =
+      MethodChannel('com.ashutosh.pulse/audio_focus');
+
   bool _playOnInterruptionEnd = false;
+  int _interruptionSeq = 0;
+
+  Future<bool> _isExternalRecordingActive() async {
+    if (kIsWeb || !Platform.isAndroid) return false;
+    try {
+      final active = await _audioFocusChannel.invokeMethod<bool>(
+        'isExternalRecordingActive',
+      );
+      return active ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _handleInterruptionPause(
+    int seq,
+    AudioInterruptionType type,
+  ) async {
+    if (await _isExternalRecordingActive()) {
+      return;
+    }
+
+    // Some recorder/camera apps request audio focus slightly before starting
+    // AudioRecord/MediaRecorder, so re-check briefly before pausing.
+    if (!kIsWeb && Platform.isAndroid) {
+      await Future.delayed(const Duration(milliseconds: 150));
+      if (seq != _interruptionSeq) return;
+      if (await _isExternalRecordingActive()) {
+        return;
+      }
+    }
+
+    if (seq != _interruptionSeq) return;
+    if (type == AudioInterruptionType.pause) {
+      // Transient interruption (e.g. Phone call, Instagram reel)
+      _playOnInterruptionEnd = _isPlaying;
+      pause(fromInterruption: true);
+    } else {
+      // Permanent focus loss (e.g. YouTube, Spotify)
+      // Surrender focus cleanly: do NOT re-claim focus, do NOT auto-resume.
+      _playOnInterruptionEnd = false;
+      pause(fromInterruption: false);
+    }
+  }
 
   Future<void> _initAudioSession() async {
     if (!kIsWeb && (Platform.isWindows || Platform.isLinux)) {
@@ -96,6 +144,7 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
     _session = await AudioSession.instance;
     await _session!.configure(const AudioSessionConfiguration.music());
     _session!.interruptionEventStream.listen((event) {
+      final seq = ++_interruptionSeq;
       if (event.begin) {
         switch (event.type) {
           case AudioInterruptionType.duck:
@@ -105,15 +154,8 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
             }
             break;
           case AudioInterruptionType.pause:
-            // Transient interruption (e.g. Phone call, Instagram reel)
-            _playOnInterruptionEnd = _isPlaying;
-            pause(fromInterruption: true);
-            break;
           case AudioInterruptionType.unknown:
-            // Permanent focus loss (e.g. YouTube, Spotify)
-            // Surrender focus cleanly: do NOT re-claim focus, do NOT auto-resume.
-            _playOnInterruptionEnd = false;
-            pause(fromInterruption: false);
+            _handleInterruptionPause(seq, event.type);
             break;
         }
       } else {
@@ -219,7 +261,8 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (isSleepTimerExpired?.call() ?? false) return;
-    
+    _interruptionSeq++;
+
     await requestAudioFocus();
     await _activePlayer.play();
   }
@@ -228,6 +271,7 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> pause({bool fromInterruption = false}) async {
     if (!fromInterruption) {
       _playOnInterruptionEnd = false;
+      _interruptionSeq++;
     }
     await _activePlayer.pause();
     if (_crossfadePlayer != null) {
@@ -237,6 +281,7 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> stop() async {
+    _interruptionSeq++;
     await _activePlayer.stop();
     if (_session != null) {
       await _session!.setActive(false);

@@ -213,4 +213,27 @@ class YtMusicApi {
     final data = await _post('next', payload);
     return YtMusicParser.parseWatchNext(data);
   }
+
+  // ── Lyrics ─────────────────────────────────────────────────────────────────
+
+  /// Fetches official plain-text lyrics from YouTube Music for a given videoId.
+  Future<String?> getLyrics(String videoId) async {
+    try {
+      final payload = _buildContext();
+      payload['videoId'] = videoId;
+      payload['isAudioOnly'] = true;
+      final nextData = await _post('next', payload);
+
+      final browseId = YtMusicParser.extractLyricsBrowseId(nextData);
+      if (browseId == null) return null;
+
+      final browsePayload = _buildContext();
+      browsePayload['browseId'] = browseId;
+      final browseData = await _post('browse', browsePayload);
+
+      return YtMusicParser.parseLyrics(browseData);
+    } catch (_) {
+      return null;
+    }
+  }
 }
