@@ -1184,13 +1184,73 @@ class _SeekBar extends ConsumerStatefulWidget {
   ConsumerState<_SeekBar> createState() => _SeekBarState();
 }
 
-class _SeekBarState extends ConsumerState<_SeekBar> {
+class _SeekBarState extends ConsumerState<_SeekBar> with TickerProviderStateMixin {
   bool _isDragging = false;
   double _dragProgress = 0;
 
+  AnimationController? _waveController;
+  AnimationController? _ampController;
+  Animation<double>? _ampAnimation;
+
+  void _ensureControllers() {
+    _waveController ??= AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    if (_ampController == null) {
+      final amp = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 280),
+      );
+      amp.addStatusListener((status) {
+        if (status == AnimationStatus.dismissed &&
+            (_waveController?.isAnimating ?? false)) {
+          _waveController?.stop();
+        }
+      });
+      _ampController = amp;
+      _ampAnimation = CurvedAnimation(
+        parent: amp,
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _ensureControllers();
+  }
+
+  @override
+  void dispose() {
+    _waveController?.dispose();
+    _ampController?.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    _ensureControllers();
+    final waveController = _waveController!;
+    final ampController = _ampController!;
+    final ampAnimation = _ampAnimation!;
+
     final audio = ref.watch(audioProvider);
+    final shouldWave = audio.isPlaying && !audio.isLoading;
+    if (shouldWave) {
+      if (!waveController.isAnimating) waveController.repeat();
+      if (ampController.status != AnimationStatus.forward &&
+          ampController.status != AnimationStatus.completed) {
+        ampController.forward();
+      }
+    } else {
+      if (ampController.status != AnimationStatus.reverse &&
+          ampController.status != AnimationStatus.dismissed) {
+        ampController.reverse();
+      }
+    }
+
     final displayProgress = _isDragging
         ? Duration(milliseconds: _dragProgress.toInt())
         : audio.progress;
@@ -1203,22 +1263,33 @@ class _SeekBarState extends ConsumerState<_SeekBar> {
       child: RepaintBoundary(
         child: Column(
           children: [
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: _isDragging ? 5 : 3,
-                thumbShape: RoundSliderThumbShape(
-                    enabledThumbRadius: _isDragging ? 8 : 5),
-              ),
-              child: Slider(
-                value: progressFraction,
-                onChangeStart: (_) => setState(() => _isDragging = true),
-                onChanged: (v) => setState(() => _dragProgress = v * audio.duration.inMilliseconds),
-                onChangeEnd: (v) {
-                  setState(() => _isDragging = false);
-                  ref.read(audioProvider.notifier).seek(Duration(
-                      milliseconds: (v * audio.duration.inMilliseconds).toInt()));
-                },
-              ),
+            AnimatedBuilder(
+              animation: Listenable.merge([waveController, ampAnimation]),
+              builder: (context, _) {
+                return SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: _isDragging ? 5 : 3,
+                    trackShape: _SquigglySliderTrackShape(
+                      phase: waveController.value,
+                      amplitude: 2.5 * ampAnimation.value,
+                    ),
+                    thumbShape: _VerticalBarThumbShape(
+                      width: _isDragging ? 7.0 : 5.0,
+                      height: _isDragging ? 18.0 : 14.0,
+                    ),
+                  ),
+                  child: Slider(
+                    value: progressFraction,
+                    onChangeStart: (_) => setState(() => _isDragging = true),
+                    onChanged: (v) => setState(() => _dragProgress = v * audio.duration.inMilliseconds),
+                    onChangeEnd: (v) {
+                      setState(() => _isDragging = false);
+                      ref.read(audioProvider.notifier).seek(Duration(
+                          milliseconds: (v * audio.duration.inMilliseconds).toInt()));
+                    },
+                  ),
+                );
+              },
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1235,6 +1306,154 @@ class _SeekBarState extends ConsumerState<_SeekBar> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SquigglySliderTrackShape extends SliderTrackShape {
+  final double phase;
+  final double amplitude;
+
+  const _SquigglySliderTrackShape({
+    required this.phase,
+    required this.amplitude,
+  });
+
+  static const _baseTrackShape = RoundedRectSliderTrackShape();
+
+  @override
+  Rect getPreferredRect({
+    required RenderBox parentBox,
+    Offset offset = Offset.zero,
+    required SliderThemeData sliderTheme,
+    bool isEnabled = false,
+    bool isDiscrete = false,
+  }) {
+    return _baseTrackShape.getPreferredRect(
+      parentBox: parentBox,
+      offset: offset,
+      sliderTheme: sliderTheme,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+    );
+  }
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isDiscrete = false,
+    bool isEnabled = false,
+    double additionalActiveTrackHeight = 2,
+  }) {
+    final trackRect = getPreferredRect(
+      parentBox: parentBox,
+      offset: offset,
+      sliderTheme: sliderTheme,
+      isEnabled: isEnabled,
+      isDiscrete: isDiscrete,
+    );
+    if (trackRect.width <= 0) return;
+
+    final canvas = context.canvas;
+    final centerY = trackRect.center.dy;
+    final strokeWidth = trackRect.height;
+    final thumbX = thumbCenter.dx.clamp(trackRect.left, trackRect.right);
+
+    final inactiveColor = sliderTheme.inactiveTrackColor ?? Colors.white24;
+    final activeColor = sliderTheme.activeTrackColor ?? Colors.white;
+
+    // Inactive straight track (right of thumb)
+    if (thumbX < trackRect.right) {
+      final inactivePaint = Paint()
+        ..color = inactiveColor
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..style = PaintingStyle.stroke;
+      canvas.drawLine(
+        Offset(thumbX, centerY),
+        Offset(trackRect.right, centerY),
+        inactivePaint,
+      );
+    }
+
+    // Active track (left of thumb): flowing squiggly wave while playing, flat when paused
+    if (thumbX > trackRect.left) {
+      final activePaint = Paint()
+        ..color = activeColor
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+
+      if (amplitude <= 0.05) {
+        canvas.drawLine(
+          Offset(trackRect.left, centerY),
+          Offset(thumbX, centerY),
+          activePaint,
+        );
+      } else {
+        const wavelength = 28.0;
+        const twoPi = 2.0 * math.pi;
+        final phaseShift = phase * twoPi;
+        final path = Path();
+
+        double x = trackRect.left;
+        double y = centerY + amplitude * math.sin((x - thumbX) / wavelength * twoPi + phaseShift);
+        path.moveTo(x, y);
+
+        while (x < thumbX) {
+          x = math.min(x + 2.0, thumbX);
+          y = centerY + amplitude * math.sin((x - thumbX) / wavelength * twoPi + phaseShift);
+          path.lineTo(x, y);
+        }
+        canvas.drawPath(path, activePaint);
+      }
+    }
+  }
+}
+
+class _VerticalBarThumbShape extends SliderComponentShape {
+  final double width;
+  final double height;
+
+  const _VerticalBarThumbShape({
+    this.width = 3.5,
+    this.height = 14.0,
+  });
+
+  @override
+  Size getPreferredSize(bool isEnabled, bool isDiscrete) => Size(width, height);
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset center, {
+    required Animation<double> activationAnimation,
+    required Animation<double> enableAnimation,
+    required bool isDiscrete,
+    required TextPainter labelPainter,
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required TextDirection textDirection,
+    required double value,
+    required double textScaleFactor,
+    required Size sizeWithOverflow,
+  }) {
+    final paint = Paint()
+      ..color = sliderTheme.thumbColor ?? sliderTheme.activeTrackColor ?? Colors.white
+      ..style = PaintingStyle.fill;
+
+    final rect = Rect.fromCenter(center: center, width: width, height: height);
+    context.canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, Radius.circular(width / 2)),
+      paint,
     );
   }
 }
