@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
@@ -264,6 +266,17 @@ class DownloadNotifier extends Notifier<DownloadState> {
       try {
         if (song.thumbnail.isNotEmpty) {
           final largeThumb = ThumbnailUtils.getHighRes(song.thumbnail, size: 500);
+          if (largeThumb.startsWith('http')) {
+            try {
+              final prefs = await SharedPreferences.getInstance();
+              final raw = prefs.getString('pulse_remote_thumbs');
+              final map = raw != null && raw.isNotEmpty
+                  ? Map<String, dynamic>.from(jsonDecode(raw) as Map)
+                  : <String, dynamic>{};
+              map[videoId] = largeThumb;
+              await prefs.setString('pulse_remote_thumbs', jsonEncode(map));
+            } catch (_) {}
+          }
           final res = await Dio(BaseOptions(
             connectTimeout: const Duration(seconds: 20),
             receiveTimeout: const Duration(seconds: 60),

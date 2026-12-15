@@ -75,6 +75,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final auth = ref.watch(authProvider);
     final playlistState = ref.watch(playlistProvider);
     final playlists = playlistState.playlists;
+    final recentPlaylistIds = ref.watch(recentPlaylistIdsProvider);
     final audio = ref.watch(audioProvider.select((state) => AudioState(
           currentSong: state.currentSong,
           isPlaying: state.isPlaying,
@@ -127,7 +128,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
-                _buildRecentPlaylistsGrid(playlists, audio),
+                _buildRecentPlaylistsGrid(playlists, audio, recentPlaylistIds),
               ],
               const SizedBox(height: 12),
 
@@ -443,14 +444,32 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   // ── Recent Playlists Grid (2-col horizontal cards) ──
-  Widget _buildRecentPlaylistsGrid(List<dynamic> playlists, AudioState audio) {
-    final items = playlists
-        .where((pl) {
-          final songs = (pl.songs as List<dynamic>?) ?? [];
-          return songs.isNotEmpty;
-        })
-        .take(6)
-        .toList();
+  Widget _buildRecentPlaylistsGrid(
+    List<dynamic> playlists,
+    AudioState audio,
+    List<String> recentPlaylistIds,
+  ) {
+    final nonEmpty = playlists.where((pl) {
+      final songs = (pl.songs as List<dynamic>?) ?? [];
+      return songs.isNotEmpty;
+    }).toList();
+
+    if (recentPlaylistIds.isNotEmpty) {
+      final orderMap = <String, int>{
+        for (int i = 0; i < recentPlaylistIds.length; i++)
+          recentPlaylistIds[i]: i,
+      };
+      nonEmpty.sort((a, b) {
+        final idxA = orderMap[a.id];
+        final idxB = orderMap[b.id];
+        if (idxA != null && idxB != null) return idxA.compareTo(idxB);
+        if (idxA != null) return -1;
+        if (idxB != null) return 1;
+        return 0;
+      });
+    }
+
+    final items = nonEmpty.take(6).toList();
     return GridView.builder(
       padding: EdgeInsets.zero,
       shrinkWrap: true,

@@ -511,6 +511,14 @@ class AudioNotifier extends Notifier<AudioState> {
       _fetchWatchNext(normalizedSong.videoId);
     }
 
+    // Track recently played playlist order for Home -> Recent Playlists
+    final activePlaylistId = isResume ? state.contextPlaylistId : contextPlaylistId;
+    if (activePlaylistId != null &&
+        activePlaylistId.isNotEmpty &&
+        activePlaylistId != '__suggested__') {
+      ref.read(recentPlaylistIdsProvider.notifier).recordPlay(activePlaylistId);
+    }
+
     // Update media notification (mirrors lines 360-365)
     _updateMediaItem(normalizedSong);
 
@@ -1421,19 +1429,75 @@ class AudioNotifier extends Notifier<AudioState> {
 
   // ── Stats ──────────────────────────────────────────────────────────────────
 
-  void _reportStats() {
+  Future<void> _reportStats() async {
     final song = state.currentSong;
     if (song == null) return;
     final auth = ref.read(authProvider.notifier);
-    
-    // Convert local cover paths back to network paths for Firestore to avoid cross-device breakage
-    final coverUrl = (!song.thumbnail.startsWith('http') && song.thumbnail.isNotEmpty)
-        ? 'https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg'
-        : song.thumbnail;
+    final secondsListened = state.progress.inSeconds;
+
+    // Convert local cover paths or letterboxed ytimg URLs back to clean square art for Firestore
+    String coverUrl = song.thumbnail;
+    final needsCoverResolve = song.thumbnail.isNotEmpty &&
+        (!song.thumbnail.startsWith('http') ||
+            song.thumbnail.contains('ytimg.com/vi/'));
+    if (needsCoverResolve) {
+      String? resolvedThumb;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final raw = prefs.getString('pulse_remote_thumbs');
+        final map = raw != null && raw.isNotEmpty
+            ? Map<String, dynamic>.from(jsonDecode(raw) as Map)
+            : <String, dynamic>{};
+        final cachedThumb = map[song.videoId]?.toString();
+        if (cachedThumb != null &&
+            cachedThumb.startsWith('http') &&
+            !cachedThumb.contains('ytimg.com/vi/')) {
+          resolvedThumb = cachedThumb;
+        }
+
+        // Resolve clean square art from YouTube Music search (Title + Artist returns square art)
+        if (resolvedThumb == null || resolvedThumb.isEmpty) {
+          final query = '${song.title} ${song.artist}'.trim();
+          var results = query.isNotEmpty
+              ? await _musicApi.searchSongs(query)
+              : <Song>[];
+          if (results.isEmpty && song.videoId.isNotEmpty) {
+            results = await _musicApi.searchSongs(song.videoId);
+          }
+          Song? match;
+          for (final s in results) {
+            if (s.videoId == song.videoId &&
+                s.thumbnail.startsWith('http') &&
+                !s.thumbnail.contains('ytimg.com/vi/')) {
+              match = s;
+              break;
+            }
+          }
+          match ??= results.cast<Song?>().firstWhere(
+                (s) =>
+                    s != null &&
+                    s.thumbnail.startsWith('http') &&
+                    !s.thumbnail.contains('ytimg.com/vi/'),
+                orElse: () => null,
+              );
+          if (match != null) {
+            resolvedThumb = ThumbnailUtils.getHighRes(match.thumbnail, size: 500);
+            map[song.videoId] = resolvedThumb;
+            await prefs.setString('pulse_remote_thumbs', jsonEncode(map));
+          }
+        }
+      } catch (_) {}
+
+      coverUrl = (resolvedThumb != null && resolvedThumb.startsWith('http'))
+          ? resolvedThumb
+          : (song.thumbnail.startsWith('http')
+              ? song.thumbnail
+              : 'https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg');
+    }
 
     auth.updatePlaybackStats(
       videoId: song.videoId,
-      secondsListened: state.progress.inSeconds,
+      secondsListened: secondsListened,
       title: song.title,
       artist: song.artist,
       cover: coverUrl,

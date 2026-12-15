@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../data/models/song.dart';
 import '../data/models/playlist.dart';
 import 'auth_provider.dart';
@@ -514,5 +515,57 @@ class PlaylistNotifier extends Notifier<PlaylistState> {
 
 final playlistProvider = NotifierProvider<PlaylistNotifier, PlaylistState>(
   PlaylistNotifier.new,
+);
+
+/// Tracks recently played playlist IDs in most-recent-first order (persisted locally).
+class RecentPlaylistsNotifier extends Notifier<List<String>> {
+  static const _prefsKey = 'pulse_recent_playlist_ids';
+
+  @override
+  List<String> build() {
+    _load();
+    return const [];
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_prefsKey);
+      if (saved != null && saved.isNotEmpty) {
+        state = saved;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> recordPlay(String? playlistId) async {
+    if (playlistId == null || playlistId.isEmpty || playlistId == '__suggested__') {
+      return;
+    }
+    final normalized = playlistId.startsWith('__pl__')
+        ? playlistId.substring(6)
+        : playlistId;
+    if (normalized.isEmpty) return;
+
+    if (state.isNotEmpty && state.first == normalized) return;
+
+    final updated = [
+      normalized,
+      ...state.where((id) => id != normalized),
+    ];
+    if (updated.length > 50) {
+      updated.removeRange(50, updated.length);
+    }
+    state = updated;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefsKey, updated);
+    } catch (_) {}
+  }
+}
+
+final recentPlaylistIdsProvider =
+    NotifierProvider<RecentPlaylistsNotifier, List<String>>(
+  RecentPlaylistsNotifier.new,
 );
 

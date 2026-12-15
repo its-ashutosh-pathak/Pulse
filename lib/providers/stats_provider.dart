@@ -1,8 +1,11 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/utils/thumbnail_utils.dart';
 import '../data/api/music_api.dart';
+import '../data/models/song.dart';
 import 'auth_provider.dart';
 
 class StatsState {
@@ -369,8 +372,113 @@ class StatsNotifier extends Notifier<StatsState> {
       loading: false,
     );
 
-    // Kick off async enrichment of artists
+    // Kick off async enrichment of artists & repair of any letterboxed recent covers
     _enrichArtists(topArtists, timeframe);
+    _repairRecentCovers(uid, recentSongsList);
+  }
+
+  Future<void> _repairRecentCovers(
+    String uid,
+    List<Map<String, dynamic>> recentSongs,
+  ) async {
+    if (recentSongs.isEmpty) return;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('pulse_remote_thumbs');
+      final thumbCache = raw != null && raw.isNotEmpty
+          ? Map<String, dynamic>.from(jsonDecode(raw) as Map)
+          : <String, dynamic>{};
+
+      final musicApi = MusicApi();
+      final updatedRecent =
+          recentSongs.map((e) => Map<String, dynamic>.from(e)).toList();
+      bool changed = false;
+      bool cacheModified = false;
+
+      for (int i = 0; i < updatedRecent.length; i++) {
+        final item = updatedRecent[i];
+        final videoId = item['videoId']?.toString() ?? '';
+        final currentThumb = (item['thumbnail'] ?? item['cover'] ?? '').toString();
+        if (videoId.isEmpty || !currentThumb.contains('ytimg.com/vi/')) continue;
+
+        String? cleanThumb = thumbCache[videoId]?.toString();
+        if (cleanThumb == null ||
+            !cleanThumb.startsWith('http') ||
+            cleanThumb.contains('ytimg.com/vi/')) {
+          cleanThumb = null;
+          final title = item['title']?.toString() ?? '';
+          final artist = item['artist']?.toString() ?? '';
+          final query = '$title $artist'.trim();
+          if (query.isEmpty) continue;
+
+          try {
+            final results = await musicApi.searchSongs(query);
+            Song? match;
+            for (final s in results) {
+              if (s.videoId == videoId &&
+                  s.thumbnail.startsWith('http') &&
+                  !s.thumbnail.contains('ytimg.com/vi/')) {
+                match = s;
+                break;
+              }
+            }
+            match ??= results.cast<Song?>().firstWhere(
+                  (s) =>
+                      s != null &&
+                      s.thumbnail.startsWith('http') &&
+                      !s.thumbnail.contains('ytimg.com/vi/'),
+                  orElse: () => null,
+                );
+            if (match != null) {
+              cleanThumb = ThumbnailUtils.getHighRes(match.thumbnail, size: 500);
+              thumbCache[videoId] = cleanThumb;
+              cacheModified = true;
+            }
+          } catch (_) {}
+        }
+
+        if (cleanThumb != null &&
+            cleanThumb.startsWith('http') &&
+            !cleanThumb.contains('ytimg.com/vi/')) {
+          item['thumbnail'] = cleanThumb;
+          item['cover'] = cleanThumb;
+          changed = true;
+          try {
+            await _db
+                .collection('users')
+                .doc(uid)
+                .collection('songStats')
+                .doc(videoId)
+                .set({'cover': cleanThumb}, SetOptions(merge: true));
+          } catch (_) {}
+        }
+      }
+
+      if (cacheModified) {
+        await prefs.setString('pulse_remote_thumbs', jsonEncode(thumbCache));
+      }
+
+      if (changed) {
+        final fixedSpeedDial = state.speedDialSongs.map((e) {
+          final copy = Map<String, dynamic>.from(e);
+          final vid = copy['videoId']?.toString() ?? '';
+          final fixed = thumbCache[vid]?.toString();
+          if (fixed != null &&
+              fixed.startsWith('http') &&
+              !fixed.contains('ytimg.com/vi/')) {
+            copy['thumbnail'] = fixed;
+            copy['cover'] = fixed;
+          }
+          return copy;
+        }).toList();
+
+        state = state.copyWith(
+          recentSongs: updatedRecent,
+          speedDialSongs: fixedSpeedDial,
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> _enrichArtists(List<Map<String, dynamic>> artists, String timeframe) async {
