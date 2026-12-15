@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart' show debugPrint, listEquals;
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../core/utils/toast_utils.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -142,6 +145,13 @@ class AudioNotifier extends Notifier<AudioState> {
   String? _preloadedNextSongId;
   bool _isPreloadingNext = false;
   bool _hasEagerPreloaded = false;
+  int _userQueueCount = 0;
+
+  static const String _playbackCacheKey = 'pulse_playback_state';
+  bool _needsRestoreOpen = false;
+  bool _isSeekingInitialPosition = false;
+  DateTime _lastSaveTime = DateTime.fromMillisecondsSinceEpoch(0);
+  AppLifecycleListener? _lifecycleListener;
 
   int _consecutiveFailures = 0;
 
@@ -206,6 +216,13 @@ class AudioNotifier extends Notifier<AudioState> {
     _handler.onTrackEnded = _onTrackEnded;
     _handler.onSkipToNext = playNext;
     _handler.onSkipToPrevious = playPrev;
+    _handler.onPlayRequested = () {
+      if (_needsRestoreOpen) {
+        togglePlay();
+        return true;
+      }
+      return false;
+    };
     _handler.onLikePressed = () {
       final song = state.currentSong;
       if (song != null) {
@@ -221,6 +238,16 @@ class AudioNotifier extends Notifier<AudioState> {
 
     // Listen to the primary player's streams
     _attachPlayerListeners(_handler.primaryPlayer);
+
+    // Save playback state when app goes to background or detaches
+    _lifecycleListener = AppLifecycleListener(
+      onPause: () => _savePlaybackState(force: true),
+      onHide: () => _savePlaybackState(force: true),
+      onDetach: () => _savePlaybackState(force: true),
+    );
+
+    // Restore last played song, timestamp, and queue immediately
+    _restorePlaybackState();
   }
   void _attachPlayerListeners(Player player) {
     _positionSub?.cancel();
@@ -241,7 +268,17 @@ class AudioNotifier extends Notifier<AudioState> {
 
       // Position updates
       _positionSub = player.stream.position.listen((position) {
-        state = state.copyWith(progress: position);
+        if (!_needsRestoreOpen && !_isSeekingInitialPosition) {
+          state = state.copyWith(
+            progress: position,
+            isLoading: (state.isLoading && state.isPlaying && !player.state.buffering)
+                ? false
+                : state.isLoading,
+          );
+          if (state.isPlaying) {
+            _savePlaybackState();
+          }
+        }
 
         final dur = player.state.duration;
         final posSeconds = position.inSeconds;
@@ -286,6 +323,9 @@ class AudioNotifier extends Notifier<AudioState> {
 
     // Duration updates
     _durationSub = player.stream.duration.listen((duration) {
+      if (duration == Duration.zero && state.isLoading && state.duration > Duration.zero) {
+        return;
+      }
       state = state.copyWith(duration: duration);
       _updateMediaItemDuration(duration);
     });
@@ -294,6 +334,7 @@ class AudioNotifier extends Notifier<AudioState> {
     _playingSub = player.stream.playing.listen((playing) {
       state = state.copyWith(
         isPlaying: playing,
+        isLoading: (playing && !player.state.buffering) ? false : state.isLoading,
       );
 
       // Wake lock management
@@ -332,7 +373,49 @@ class AudioNotifier extends Notifier<AudioState> {
   // ── Core play function ─────────────────────────────────────────────────────
   // Port of `playSong()` from AudioContext.jsx (lines 636-770).
 
-  Future<void> playSong(Song song, {String? offlineFilePath, bool clearQueue = false, String? contextPlaylistId, bool isPrev = false, bool isManual = false}) async {
+  Future<void> _openAndStartPlayer(
+    Player player,
+    Media media, {
+    required bool shouldPlay,
+    Duration? initialPosition,
+  }) async {
+    final hasInitialSeek =
+        initialPosition != null && initialPosition > Duration.zero;
+    if (!hasInitialSeek) {
+      await player.open(media, play: shouldPlay);
+      return;
+    }
+
+    _isSeekingInitialPosition = true;
+    try {
+      await player.open(media, play: false);
+      if (player.state.duration == Duration.zero) {
+        try {
+          await player.stream.duration
+              .firstWhere((d) => d > Duration.zero)
+              .timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+      await player.seek(initialPosition);
+    } finally {
+      _isSeekingInitialPosition = false;
+    }
+    if (shouldPlay) {
+      await player.play();
+    }
+  }
+
+  Future<void> playSong(
+    Song song, {
+    String? offlineFilePath,
+    bool clearQueue = false,
+    String? contextPlaylistId,
+    bool isPrev = false,
+    bool isManual = false,
+    Duration? initialPosition,
+    bool isResume = false,
+  }) async {
+    _needsRestoreOpen = false;
     if (isManual && ref.read(sleepTimerProvider).isExpired) {
       ref.read(sleepTimerProvider.notifier).cancelTimer();
     }
@@ -351,7 +434,8 @@ class AudioNotifier extends Notifier<AudioState> {
     }
 
     // Same song → toggle play/pause (mirrors lines 654-658)
-    if (state.currentSong != null &&
+    if (!isResume &&
+        state.currentSong != null &&
         state.currentSong!.videoId == normalizedSong.videoId &&
         offlineFilePath == null) {
       if (contextPlaylistId != null && contextPlaylistId != state.contextPlaylistId) {
@@ -362,7 +446,7 @@ class AudioNotifier extends Notifier<AudioState> {
     }
 
     // Push current to history (mirrors lines 660-663)
-    if (state.currentSong != null && !isPrev) {
+    if (state.currentSong != null && !isPrev && !isResume) {
       final newHistory = [state.currentSong!, ...state.history];
       state = state.copyWith(
         history: newHistory.length > 50
@@ -390,6 +474,8 @@ class AudioNotifier extends Notifier<AudioState> {
     // Reset state for new song
     _statsThresholdReached = false;
     _hasEagerPreloaded = false;
+    _isSeekingInitialPosition =
+        initialPosition != null && initialPosition > Duration.zero;
     final myGen = ++_loadGeneration;
     bool isStale() => _loadGeneration != myGen;
 
@@ -402,17 +488,21 @@ class AudioNotifier extends Notifier<AudioState> {
     final shouldClearContext = normalizedSong.playlistId == '__suggested__' ||
         (clearQueue && contextPlaylistId == null);
 
+    if (clearQueue) _userQueueCount = 0;
     state = state.copyWith(
       isLoading: !canInstantSwap, // no loading spinner on instant swap
       currentSong: normalizedSong,
-      contextPlaylistId: contextPlaylistId,
-      clearContextPlaylistId: shouldClearContext,
+      contextPlaylistId: isResume ? state.contextPlaylistId : contextPlaylistId,
+      clearContextPlaylistId: !isResume && shouldClearContext,
       isPlaying: true,
-      progress: Duration.zero,
-      duration: Duration.zero,
+      progress: initialPosition ?? Duration.zero,
+      duration: (isResume && state.duration > Duration.zero)
+          ? state.duration
+          : Duration.zero,
       queue: clearQueue ? [] : state.queue,
       baseQueue: clearQueue ? [] : state.baseQueue,
     );
+    _savePlaybackState(force: true);
 
     // ── Proactive queue fetch (non-blocking) ──
     // Refetch when queue has <= 9 songs remaining so it fetches suggestions.
@@ -478,7 +568,12 @@ class AudioNotifier extends Notifier<AudioState> {
           await _handler.requestAudioFocus();
           if (isStale()) return;
         }
-        await player.open(Media(offlineFilePath), play: shouldPlay);
+        await _openAndStartPlayer(
+          player,
+          Media(offlineFilePath),
+          shouldPlay: shouldPlay,
+          initialPosition: initialPosition,
+        );
         if (isStale()) return;
         state = state.copyWith(isLoading: false);
         return;
@@ -500,7 +595,12 @@ class AudioNotifier extends Notifier<AudioState> {
               await _handler.requestAudioFocus();
               if (isStale()) return;
             }
-            await player.open(Media(localPath), play: shouldPlay);
+            await _openAndStartPlayer(
+              player,
+              Media(localPath),
+              shouldPlay: shouldPlay,
+              initialPosition: initialPosition,
+            );
             if (isStale()) return;
             state = state.copyWith(isLoading: false);
             return;
@@ -541,16 +641,19 @@ class AudioNotifier extends Notifier<AudioState> {
             await _handler.requestAudioFocus();
             if (isStale()) return;
           }
-          await player.open(
+          await _openAndStartPlayer(
+            player,
             Media(
               streamUrl,
               httpHeaders: const {},
             ),
-            play: shouldPlay,
+            shouldPlay: shouldPlay,
+            initialPosition: initialPosition,
           );
           
           if (isStale()) return;
           success = true; // Loop will exit
+          state = state.copyWith(isLoading: player.state.buffering);
         } catch (e) {
           final isNetworkError = e is TimeoutException || e.toString().contains('SocketException') || e.toString().contains('HandshakeException');
           
@@ -570,6 +673,7 @@ class AudioNotifier extends Notifier<AudioState> {
 
       // (Queue fetching was moved to the top of the method for parallel execution)
     } catch (e) {
+      if (!isStale()) _isSeekingInitialPosition = false;
       debugPrint('[AudioProvider] playSong error: $e');
       StreamExtractor.invalidateCache(normalizedSong.videoId);
       if (!isStale()) {
@@ -598,6 +702,7 @@ class AudioNotifier extends Notifier<AudioState> {
     _statsThresholdReached = false;
 
     if (state.queue.isNotEmpty) {
+      if (_userQueueCount > 0) _userQueueCount--;
       final nextSong = state.queue.first;
       final rest = state.queue.sublist(1);
       state = state.copyWith(queue: rest);
@@ -663,30 +768,39 @@ class AudioNotifier extends Notifier<AudioState> {
     }
   }
 
-  /// Add a song to the front of the queue (Play Next).
-  /// Mirrors addToQueue in AudioContext.jsx (lines 866-876).
+  /// Add a song after any previously user-queued songs (Spotify-style FIFO),
+  /// before the remaining auto-generated/playlist queue.
   void addToQueue(Song song) {
     final normalized = song.copyWith(
       id: song.videoId.isNotEmpty ? song.videoId : song.id,
       videoId: song.videoId.isNotEmpty ? song.videoId : song.id,
     );
 
-    // If a new song is inserted at the front of the queue, any preloaded or
-    // active crossfade was targeting the old next song — cancel immediately.
-    final prevFirst = state.queue.isNotEmpty ? state.queue.first.videoId : null;
-    if (prevFirst != normalized.videoId) {
-      _crossfadeEngine.cancelCrossfade();
-      _preloadedNextSongId = null;
-      _hasEagerPreloaded = false;
-      _pendingCrossfadeSong = null;
-      _pendingLoopQueue = null;
-      _isCrossfadePending = false;
+    final insertIndex = _userQueueCount.clamp(0, state.queue.length);
+    final baseInsertIndex = _userQueueCount.clamp(0, state.baseQueue.length);
+
+    // Only cancel preloaded/active crossfade if we're replacing index 0.
+    if (insertIndex == 0) {
+      final prevFirst = state.queue.isNotEmpty ? state.queue.first.videoId : null;
+      if (prevFirst != normalized.videoId) {
+        _crossfadeEngine.cancelCrossfade();
+        _preloadedNextSongId = null;
+        _hasEagerPreloaded = false;
+        _pendingCrossfadeSong = null;
+        _pendingLoopQueue = null;
+        _isCrossfadePending = false;
+      }
     }
 
+    final updatedQueue = List<Song>.from(state.queue)..insert(insertIndex, normalized);
+    final updatedBaseQueue = List<Song>.from(state.baseQueue)..insert(baseInsertIndex, normalized);
+    _userQueueCount = insertIndex + 1;
+
     state = state.copyWith(
-      queue: [normalized, ...state.queue],
-      baseQueue: [normalized, ...state.baseQueue],
+      queue: updatedQueue,
+      baseQueue: updatedBaseQueue,
     );
+    _savePlaybackState(force: true);
   }
 
   /// Play a song from a specific index in the queue.
@@ -697,6 +811,7 @@ class AudioNotifier extends Notifier<AudioState> {
     final selectedSong = state.queue[index];
     final updatedQueue = List<Song>.from(state.queue);
     updatedQueue.removeAt(index);
+    if (index < _userQueueCount && _userQueueCount > 0) _userQueueCount--;
 
     state = state.copyWith(
       queue: updatedQueue,
@@ -708,6 +823,7 @@ class AudioNotifier extends Notifier<AudioState> {
   /// Replace the entire queue.
   /// Mirrors replaceQueue in AudioContext.jsx (lines 878-885).
   void replaceQueue(List<Song> newQueue) {
+    _userQueueCount = 0;
     // Replacing the queue completely invalidates any pending or active crossfade.
     _crossfadeEngine.cancelCrossfade();
     _preloadedNextSongId = null;
@@ -723,6 +839,7 @@ class AudioNotifier extends Notifier<AudioState> {
     } else {
       state = state.copyWith(queue: newQueue);
     }
+    _savePlaybackState(force: true);
   }
 
   /// Reorder the queue by dragging
@@ -740,6 +857,7 @@ class AudioNotifier extends Notifier<AudioState> {
     updatedQueue.insert(newIndex, item);
 
     state = state.copyWith(queue: updatedQueue);
+    _savePlaybackState(force: true);
 
     // If the first item changed, any preloaded/in-progress crossfade is for the wrong song
     final newFirst = updatedQueue.isNotEmpty ? updatedQueue.first.videoId : null;
@@ -778,7 +896,10 @@ class AudioNotifier extends Notifier<AudioState> {
 
     final updatedQueue = List<Song>.from(state.queue);
     updatedQueue.removeAt(index);
+    if (index < _userQueueCount && _userQueueCount > 0) _userQueueCount--;
     state = state.copyWith(queue: updatedQueue);
+    _savePlaybackState(force: true);
+    _savePlaybackState(force: true);
   }
 
   // ── Shuffle / Repeat toggles ───────────────────────────────────────────────
@@ -816,6 +937,7 @@ class AudioNotifier extends Notifier<AudioState> {
     }
 
     state = state.copyWith(isShuffled: newShuffled, queue: newQueue);
+    _savePlaybackState(force: true);
 
     // Report to OS
     _handler.setShuffleMode(
@@ -853,6 +975,7 @@ class AudioNotifier extends Notifier<AudioState> {
     }
 
     state = state.copyWith(repeatMode: next, queue: newQueue, baseQueue: newBaseQueue);
+    _savePlaybackState(force: true);
 
     // Report to OS
     _handler.setRepeatMode(switch (next) {
@@ -877,10 +1000,23 @@ class AudioNotifier extends Notifier<AudioState> {
     if (ref.read(sleepTimerProvider).isExpired) {
       ref.read(sleepTimerProvider.notifier).cancelTimer();
     }
+
+    // Restored session: media hasn't been opened in player yet — open & seek on first Play.
+    if (_needsRestoreOpen) {
+      _needsRestoreOpen = false;
+      playSong(
+        state.currentSong!,
+        initialPosition: state.progress,
+        isResume: true,
+        isManual: true,
+      );
+      return;
+    }
     
     final player = _crossfadeEngine.primaryPlayer;
     if (player.state.playing) {
       player.pause();
+      _savePlaybackState(force: true);
     } else {
       _handler.requestAudioFocus().then((_) {
         // Double check that the player hasn't swapped/been destroyed while waiting
@@ -895,11 +1031,15 @@ class AudioNotifier extends Notifier<AudioState> {
     if (state.currentSong == null) return;
     _crossfadeEngine.cancelCrossfade();
     _crossfadeEngine.primaryPlayer.pause();
+    _savePlaybackState(force: true);
   }
 
   void seek(Duration position) {
-    _crossfadeEngine.primaryPlayer.seek(position);
+    if (!_needsRestoreOpen) {
+      _crossfadeEngine.primaryPlayer.seek(position);
+    }
     state = state.copyWith(progress: position);
+    _savePlaybackState(force: true);
   }
 
   // ── Crossfade trigger ──────────────────────────────────────────────────────
@@ -1128,14 +1268,22 @@ class AudioNotifier extends Notifier<AudioState> {
 
     // 3. Sync duration & progress from Song B right now.
     _statsThresholdReached = false;
+    if (!isRepeatOne && _userQueueCount > 0) _userQueueCount--;
+    final updatedHistory = (!isRepeatOne && state.currentSong != null)
+        ? ([state.currentSong!, ...state.history].length > 50
+            ? [state.currentSong!, ...state.history].sublist(0, 50)
+            : [state.currentSong!, ...state.history])
+        : state.history;
     state = state.copyWith(
       currentSong: nextSong,
       clearContextPlaylistId: nextSong.playlistId == '__suggested__',
       isPlaying: true,
       queue: remainingQueue,
+      history: updatedHistory,
       duration: songBPlayer.state.duration,
       progress: songBPlayer.state.position,
     );
+    _savePlaybackState(force: true);
 
     // 4. Update notification artwork/title and liked state.
     _updateMediaItem(nextSong);
@@ -1189,6 +1337,7 @@ class AudioNotifier extends Notifier<AudioState> {
             queue: [...state.queue, ...newTracks],
             baseQueue: [...state.baseQueue, ...newTracks],
           );
+          _savePlaybackState(force: true);
         }
       }
     } catch (_) {
@@ -1291,9 +1440,121 @@ class AudioNotifier extends Notifier<AudioState> {
     );
   }
 
+  // ── Playback State Persistence ─────────────────────────────────────────────
+
+  Future<void> _savePlaybackState({bool force = false}) async {
+    final current = state.currentSong;
+    if (current == null) return;
+
+    final now = DateTime.now();
+    if (!force && now.difference(_lastSaveTime).inSeconds < 4) return;
+    _lastSaveTime = now;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = <String, dynamic>{
+        'currentSong': current.toJson(),
+        'progressMs': state.progress.inMilliseconds,
+        'durationMs': state.duration.inMilliseconds,
+        'queue': state.queue.map((s) => s.toJson()).toList(),
+        'baseQueue': state.baseQueue.map((s) => s.toJson()).toList(),
+        'history': state.history.map((s) => s.toJson()).toList(),
+        'userQueueCount': _userQueueCount,
+        'isShuffled': state.isShuffled,
+        'repeatMode': state.repeatMode.name,
+        'contextPlaylistId': state.contextPlaylistId,
+      };
+      await prefs.setString(_playbackCacheKey, jsonEncode(payload));
+    } catch (e) {
+      debugPrint('[AudioProvider] Save playback state failed: $e');
+    }
+  }
+
+  Future<void> _restorePlaybackState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_playbackCacheKey);
+      if (raw == null || raw.isEmpty) return;
+
+      // Do not overwrite if user already started playing a song during boot
+      if (state.currentSong != null) return;
+
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final currentJson = data['currentSong'];
+      if (currentJson is! Map<String, dynamic>) return;
+
+      final restoredSong = Song.fromJson(currentJson);
+      if (restoredSong.videoId.isEmpty) return;
+
+      List<Song> parseList(dynamic list) {
+        if (list is! List) return const [];
+        return list
+            .whereType<Map<String, dynamic>>()
+            .map(Song.fromJson)
+            .where((s) => s.videoId.isNotEmpty)
+            .toList();
+      }
+
+      final queue = parseList(data['queue']);
+      final baseQueue = parseList(data['baseQueue']);
+      final history = parseList(data['history']);
+
+      final durationMs = (data['durationMs'] as num?)?.toInt() ?? 0;
+      final rawProgressMs = (data['progressMs'] as num?)?.toInt() ?? 0;
+      final maxSeekMs = durationMs > 1000 ? durationMs - 1000 : durationMs;
+      final clampedProgressMs =
+          maxSeekMs > 0 ? rawProgressMs.clamp(0, maxSeekMs) : rawProgressMs.clamp(0, 1 << 30);
+
+      final repeatStr = data['repeatMode']?.toString();
+      final repeatMode = RepeatMode.values.firstWhere(
+        (m) => m.name == repeatStr,
+        orElse: () => RepeatMode.off,
+      );
+
+      final savedUserQueueCount = (data['userQueueCount'] as num?)?.toInt() ?? 0;
+      _userQueueCount = savedUserQueueCount.clamp(0, queue.length);
+      _needsRestoreOpen = true;
+
+      final restoredDuration = durationMs > 0
+          ? Duration(milliseconds: durationMs)
+          : Duration(seconds: restoredSong.duration);
+      final restoredProgress = Duration(milliseconds: clampedProgressMs);
+
+      state = state.copyWith(
+        currentSong: restoredSong,
+        contextPlaylistId: data['contextPlaylistId']?.toString(),
+        isPlaying: false,
+        isLoading: false,
+        progress: restoredProgress,
+        duration: restoredDuration,
+        queue: queue,
+        baseQueue: baseQueue,
+        history: history,
+        isShuffled: data['isShuffled'] == true,
+        repeatMode: repeatMode,
+      );
+
+      _crossfadeEngine.primaryPlayer.setPlaylistMode(
+          repeatMode == RepeatMode.one ? PlaylistMode.single : PlaylistMode.none);
+      _crossfadeEngine.crossfadePlayer.setPlaylistMode(
+          repeatMode == RepeatMode.one ? PlaylistMode.single : PlaylistMode.none);
+
+      _updateMediaItem(restoredSong);
+      if (restoredDuration > Duration.zero) {
+        _updateMediaItemDuration(restoredDuration);
+      }
+      final isLiked = ref.read(playlistProvider.notifier).isLiked(restoredSong.videoId);
+      _handler.updateLikedState(isLiked);
+    } catch (e) {
+      debugPrint('[AudioProvider] Restore playback state failed: $e');
+    }
+  }
+
   // ── Cleanup ────────────────────────────────────────────────────────────────
 
   void _dispose() {
+    _savePlaybackState(force: true);
+    _lifecycleListener?.dispose();
     _positionSub?.cancel();
     _durationSub?.cancel();
     _playingSub?.cancel();

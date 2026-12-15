@@ -50,6 +50,10 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Callback to check if sleep timer has expired, blocking play requests if true.
   bool Function()? isSleepTimerExpired;
 
+  /// Optional intercept for OS/lock-screen play when resuming a restored session.
+  /// Return `true` if handled externally.
+  bool Function()? onPlayRequested;
+
   /// Whether the current song is liked — controls filled vs outline heart icon.
   bool _isLiked = false;
 
@@ -261,6 +265,7 @@ class PulseAudioHandler extends BaseAudioHandler with SeekHandler {
   @override
   Future<void> play() async {
     if (isSleepTimerExpired?.call() ?? false) return;
+    if (onPlayRequested?.call() ?? false) return;
     _interruptionSeq++;
 
     await requestAudioFocus();
