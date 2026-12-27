@@ -47,7 +47,7 @@ The name "Pulse" reflects its core philosophy: an alive, dynamic, and responsive
 
 <p align="center">
   <img src="assets/screenshots/1-Home.jpeg" alt="Home" width="24%">
-  <img src="assets/screenshots/2-Player.jpeg" alt="Player" width="24%">
+  <img src="assets/screenshots/2-Player.jpeg?v=2" alt="Player" width="24%">
   <img src="assets/screenshots/2-Lyrics.jpeg" alt="Lyrics" width="24%">
   <img src="assets/screenshots/3-Player_Queue.jpeg" alt="Player Queue" width="24%">
 </p>
@@ -61,12 +61,12 @@ The name "Pulse" reflects its core philosophy: an alive, dynamic, and responsive
   <img src="assets/screenshots/7-Libaray_Downloading_Queue.jpeg" alt="Downloading Queue" width="24%">
   <img src="assets/screenshots/8-Search.jpeg" alt="Search" width="24%">
   <img src="assets/screenshots/9-Settings.jpeg" alt="Settings" width="24%">
-  <img src="assets/screenshots/10-Profile.jpeg" alt="Profile" width="24%">
+  <img src="assets/screenshots/10-Profile.jpeg?v=2" alt="Profile" width="24%">
 </p>
 <p align="center">
-  <img src="assets/screenshots/11-Profile_Edit_Name.jpeg" alt="Edit Name" width="24%">
-  <img src="assets/screenshots/12-Prpfile_Edit_Avatar.jpeg" alt="Edit Avatar" width="24%">
-  <img src="assets/screenshots/14-Communication.jpeg" alt="Communication" width="24%">
+  <img src="assets/screenshots/11-Profile_Edit_Name.jpeg?v=2" alt="Edit Name" width="24%">
+  <img src="assets/screenshots/12-Prpfile_Edit_Avatar.jpeg?v=2" alt="Edit Avatar" width="24%">
+  <img src="assets/screenshots/14-Communication.jpeg?v=2" alt="Communication" width="24%">
   <img src="assets/screenshots/14-Communication_Announcements.jpeg" alt="Announcements" width="24%">
 </p>
 
@@ -81,7 +81,7 @@ The name "Pulse" reflects its core philosophy: an alive, dynamic, and responsive
   <img src="assets/screenshots/18.png" alt="Desktop Screenshot 18" width="49%">
 </p>
 <p align="center">
-  <img src="assets/screenshots/19.png" alt="Desktop Screenshot 19" width="49%">
+  <img src="assets/screenshots/19.png?v=2" alt="Desktop Screenshot 19" width="49%">
   <img src="assets/screenshots/20.png" alt="Desktop Screenshot 20" width="49%">
 </p>
 <p align="center">
