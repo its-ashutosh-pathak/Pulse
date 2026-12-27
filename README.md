@@ -13,7 +13,12 @@
   <img src="https://img.shields.io/badge/Firebase-Integrated-FFCA28?logo=firebase" alt="Firebase">
   <img src="https://img.shields.io/badge/Rust-Native_FFI-000000?logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/License-GPLv3-blue" alt="License">
-  <img src="https://img.shields.io/badge/Downloads-APK-success" alt="Downloads">
+  <a href="https://github.com/its-ashutosh-pathak/Pulse/releases/latest">
+    <img src="https://img.shields.io/badge/Downloads-APK_%2F_EXE-success" alt="Downloads">
+  </a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.ashutosh.pulse%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fits-ashutosh-pathak%2FPulse%22%2C%22author%22%3A%22its-ashutosh-pathak%22%2C%22name%22%3A%22Pulse%22%7D">
+    <img src="https://img.shields.io/badge/Install_with-Obtainium-8E44AD?logo=android&logoColor=white" alt="Install with Obtainium">
+  </a>
 </p>
 
 Pulse is an open-source Android music client that brings together a massive catalog of tracks with the personalized, synced experience of a premium app. Built with Flutter, it offers a seamless, immersive listening experience with features like background playback, crossfading, offline caching, cloud synchronization, and native audio recognition.
