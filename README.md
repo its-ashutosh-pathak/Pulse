@@ -48,22 +48,24 @@ The name "Pulse" reflects its core philosophy: an alive, dynamic, and responsive
 <p align="center">
   <img src="assets/screenshots/1-Home.jpeg" alt="Home" width="24%">
   <img src="assets/screenshots/2-Player.jpeg" alt="Player" width="24%">
+  <img src="assets/screenshots/2-Lyrics.jpeg" alt="Lyrics" width="24%">
   <img src="assets/screenshots/3-Player_Queue.jpeg" alt="Player Queue" width="24%">
-  <img src="assets/screenshots/4-Equalizer.jpeg" alt="Equalizer" width="24%">
 </p>
 <p align="center">
+  <img src="assets/screenshots/4-Equalizer.jpeg" alt="Equalizer" width="24%">
+  <img src="assets/screenshots/4-Sleep_Timer.jpeg" alt="Sleep Timer" width="24%">
   <img src="assets/screenshots/5-Libaray_Playlists.jpeg" alt="Library Playlists" width="24%">
   <img src="assets/screenshots/6-Libaray_Downloads.jpeg" alt="Library Downloads" width="24%">
+</p>
+<p align="center">
   <img src="assets/screenshots/7-Libaray_Downloading_Queue.jpeg" alt="Downloading Queue" width="24%">
   <img src="assets/screenshots/8-Search.jpeg" alt="Search" width="24%">
-</p>
-<p align="center">
   <img src="assets/screenshots/9-Settings.jpeg" alt="Settings" width="24%">
   <img src="assets/screenshots/10-Profile.jpeg" alt="Profile" width="24%">
-  <img src="assets/screenshots/11-Profile_Edit_Name.jpeg" alt="Edit Name" width="24%">
-  <img src="assets/screenshots/12-Prpfile_Edit_Avatar.jpeg" alt="Edit Avatar" width="24%">
 </p>
 <p align="center">
+  <img src="assets/screenshots/11-Profile_Edit_Name.jpeg" alt="Edit Name" width="24%">
+  <img src="assets/screenshots/12-Prpfile_Edit_Avatar.jpeg" alt="Edit Avatar" width="24%">
   <img src="assets/screenshots/14-Communication.jpeg" alt="Communication" width="24%">
   <img src="assets/screenshots/14-Communication_Announcements.jpeg" alt="Announcements" width="24%">
 </p>
