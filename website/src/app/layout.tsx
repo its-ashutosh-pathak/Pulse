@@ -38,6 +38,9 @@ export const metadata: Metadata = {
   authors: [{ name: "Ashutosh Pathak", url: "https://github.com/its-ashutosh-pathak" }],
   creator: "Ashutosh Pathak",
   publisher: "Ashutosh Pathak",
+  verification: {
+    google: "r-YEBe5DV5u0fec8expH80cOr8BIDZJwqF0b2b8nC5g",
+  },
   robots: {
     index: true,
     follow: true,
