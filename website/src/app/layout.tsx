@@ -4,6 +4,7 @@ import "./globals.css";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { getPulseGitHubData } from "@/lib/github";
+import { getSiteUrl } from "@/lib/site";
 
 const jakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -11,19 +12,69 @@ const jakarta = Plus_Jakarta_Sans({
   weight: ["400", "500", "600", "700", "800"],
 });
 
+const siteUrl = getSiteUrl();
+
 export const metadata: Metadata = {
-  title: "Pulse — Feel Every Beat | Open-Source Music Player",
+  metadataBase: new URL(siteUrl),
+  title: {
+    default: "Pulse — Free Open-Source Music Player for Android & Windows",
+    template: "%s",
+  },
   description:
-    "Open-source Flutter music player for Android & Windows with 3D-flip synced lyrics, squiggly wave seekbar, DJ crossfade, 10-band EQ, offline caching & Rust audio recognition.",
+    "Pulse is a free, ad-free, open-source music player for Android & Windows built with Flutter and Rust — featuring 3D-flip synced lyrics, 10-band EQ, DJ crossfade, offline caching, Spotify & YouTube Music playlist import, and audio recognition.",
+  keywords: [
+    "Pulse music player",
+    "Pulse app",
+    "open source music player",
+    "ad-free music streaming app",
+    "free music app Android",
+    "Flutter music player",
+    "offline music player Windows Android",
+    "synced lyrics music player",
+    "Spotify playlist import",
+    "YouTube Music open source client",
+    "Ashutosh Pathak Pulse",
+  ],
+  authors: [{ name: "Ashutosh Pathak", url: "https://github.com/its-ashutosh-pathak" }],
+  creator: "Ashutosh Pathak",
+  publisher: "Ashutosh Pathak",
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+      "max-video-preview": -1,
+    },
+  },
   icons: {
     icon: "/icon.png",
     shortcut: "/icon.png",
     apple: "/icon.png",
   },
   openGraph: {
-    title: "Pulse — Open-Source Music Player",
+    type: "website",
+    siteName: "Pulse Music",
+    url: siteUrl,
+    title: "Pulse — Free Open-Source Music Player for Android & Windows",
     description:
-      "3D-flip synced lyrics, custom DJ crossfade, 10-band EQ, offline caching & cloud sync for Android & Windows.",
+      "Ad-free, open-source music player with 3D-flip synced lyrics, custom DJ crossfade, 10-band EQ, offline caching & Rust audio recognition.",
+    images: [
+      {
+        url: "https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png",
+        width: 1280,
+        height: 640,
+        alt: "Pulse Music Player",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Pulse — Free Open-Source Music Player",
+    description:
+      "Ad-free, open-source music player for Android & Windows with 3D-flip synced lyrics, 10-band EQ, offline caching & Rust audio recognition.",
     images: [
       "https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png",
     ],

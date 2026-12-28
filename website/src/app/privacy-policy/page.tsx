@@ -5,6 +5,9 @@ import { ShieldCheck } from "lucide-react";
 export const metadata: Metadata = {
   title: "Privacy Policy — Pulse",
   description: "Privacy Policy for Pulse music streaming application.",
+  alternates: {
+    canonical: "/privacy-policy",
+  },
 };
 
 export default function PrivacyPolicyPage() {

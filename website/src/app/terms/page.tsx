@@ -5,6 +5,9 @@ import { FileText } from "lucide-react";
 export const metadata: Metadata = {
   title: "Terms of Use — Pulse",
   description: "Terms of Use for Pulse Music and its official website.",
+  alternates: {
+    canonical: "/terms",
+  },
 };
 
 const OBTAINIUM_URL =

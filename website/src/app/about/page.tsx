@@ -7,14 +7,76 @@ export const metadata: Metadata = {
   title: "About Pulse — Open-Source Music Player",
   description:
     "About Pulse, a personal open-source Flutter & Rust music player created by Ashutosh Pathak.",
+  alternates: {
+    canonical: "/about",
+  },
 };
 
 const OBTAINIUM_URL =
   "https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.ashutosh.pulse%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fits-ashutosh-pathak%2FPulse%22%2C%22author%22%3A%22its-ashutosh-pathak%22%2C%22name%22%3A%22Pulse%22%7D";
 
 export default function AboutPage() {
+  const faqJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: [
+      {
+        "@type": "Question",
+        name: "Is Pulse really free?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Yes. Pulse is free and open source under the GPL-3.0 license. There are no subscriptions, in-app purchases, or advertisements inside the app.",
+        },
+      },
+      {
+        "@type": "Question",
+        name: "Which platforms are supported?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Pulse is available for Android (APK) and Windows (EXE) via GitHub Releases and Obtainium.",
+        },
+      },
+      {
+        "@type": "Question",
+        name: "Can I listen offline?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Yes. Cache any track or playlist from within the app and it stays stored locally on your device with square cover art and synced lyrics so you can play it without an internet connection.",
+        },
+      },
+      {
+        "@type": "Question",
+        name: "Does Pulse collect my personal data?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Pulse uses Firebase Authentication, Analytics, and Crashlytics to manage your account, sync your profile, and improve app stability — with zero advertising trackers.",
+        },
+      },
+      {
+        "@type": "Question",
+        name: "Where can I report a bug or request a feature?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Use the built-in Announcements & Communication system inside Pulse (tap the bell icon on the Profile page), open an issue on GitHub, or email support.pulse.music.app@gmail.com.",
+        },
+      },
+      {
+        "@type": "Question",
+        name: "Is this website the only official source?",
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: "Pulse's official sources are this website, the official GitHub repository, and Obtainium.",
+        },
+      },
+    ],
+  };
+
   return (
     <main className="mx-auto max-w-4xl px-6 py-14">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
+      />
       <div className="mb-10 text-center">
         <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-pulseSoft/35 bg-pulseViolet/20 px-4 py-1.5 text-xs font-bold tracking-wider text-pulseSoft">
           <Sparkles className="h-3.5 w-3.5" />

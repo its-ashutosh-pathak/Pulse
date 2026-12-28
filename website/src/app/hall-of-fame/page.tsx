@@ -6,6 +6,9 @@ import { FOUNDING_LISTENERS } from "@/data/foundingListeners";
 export const metadata: Metadata = {
   title: "Pulse Hall of Fame — Founding Listeners",
   description: "Celebrating Pulse's Top 25 Founding Listeners.",
+  alternates: {
+    canonical: "/hall-of-fame",
+  },
 };
 
 export default function HallOfFamePage() {

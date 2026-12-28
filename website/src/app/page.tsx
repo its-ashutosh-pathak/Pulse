@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import {
   BarChart3,
@@ -15,12 +16,12 @@ import {
   Radio,
   SlidersHorizontal,
   Sparkles,
-  Star,
   Timer,
   Trophy,
   Zap,
 } from "lucide-react";
 import { getPulseGitHubData } from "@/lib/github";
+import { getSiteUrl } from "@/lib/site";
 import { HeroPhoneFan } from "@/components/HeroPhoneFan";
 import { ScreenshotShowcase } from "@/components/ScreenshotShowcase";
 
@@ -28,6 +29,12 @@ const LATEST_RELEASE_URL = "https://github.com/its-ashutosh-pathak/Pulse/release
 
 const OBTAINIUM_URL =
   "https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22com.ashutosh.pulse%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fits-ashutosh-pathak%2FPulse%22%2C%22author%22%3A%22its-ashutosh-pathak%22%2C%22name%22%3A%22Pulse%22%7D";
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: "/",
+  },
+};
 
 interface FeatureItem {
   title: string;
@@ -144,9 +151,39 @@ const FEATURE_ROWS: FeatureItem[][] = [
 
 export default async function HomePage() {
   const gh = await getPulseGitHubData();
+  const siteUrl = getSiteUrl();
+
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    name: "Pulse Music",
+    applicationCategory: "MultimediaApplication",
+    operatingSystem: "Android, Windows",
+    url: siteUrl,
+    downloadUrl: LATEST_RELEASE_URL,
+    softwareVersion: gh.latestTag,
+    license: "https://github.com/its-ashutosh-pathak/Pulse/blob/main/LICENSE",
+    author: {
+      "@type": "Person",
+      name: "Ashutosh Pathak",
+      url: "https://github.com/its-ashutosh-pathak",
+    },
+    offers: {
+      "@type": "Offer",
+      price: "0",
+      priceCurrency: "USD",
+    },
+    description:
+      "Free, ad-free, open-source Flutter & Rust music player with 3D-flip synced lyrics, 10-band EQ, DJ crossfade, offline caching, and audio recognition.",
+    image: "https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png",
+  };
 
   return (
     <main className="mx-auto max-w-6xl px-6">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
       {/* Hero */}
       <section className="grid grid-cols-1 items-center gap-10 py-14 lg:grid-cols-12 lg:py-20">
         <div className="text-center lg:col-span-6 lg:text-left">
@@ -156,7 +193,7 @@ export default async function HomePage() {
           </div>
 
           <h1 className="mb-5 text-4xl font-extrabold leading-[1.06] tracking-tight sm:text-5xl lg:text-6xl">
-            Music that feels <span className="pulse-grad-text">alive.</span>
+            Pulse — Music that feels <span className="pulse-grad-text">alive.</span>
           </h1>
 
           <p className="mx-auto mb-8 max-w-xl text-base leading-relaxed text-white/65 sm:text-lg lg:mx-0">
@@ -192,11 +229,7 @@ export default async function HomePage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs font-medium text-white/60 lg:justify-start">
-            <span className="inline-flex items-center gap-1.5">
-              <Star className="h-3.5 w-3.5 text-pulseSoft" />
-              <strong className="text-white">{gh.stars}</strong> GitHub Stars
-            </span>
-            <span>• GPL-3.0</span>
+            <span>GPL-3.0</span>
             <span className="inline-flex items-center gap-1">
               <Globe className="h-3.5 w-3.5 text-pulseSoft" /> 30 Languages
             </span>
