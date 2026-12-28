@@ -78,3 +78,18 @@ lib/firebase_options.dart
 
 # Internal release guide
 RELEASE_GUIDELINES.md
+
+# Local email outreach data & scripts (never commit user emails or service account keys)
+scripts/
+users.json
+users.csv
+inactive_users.csv
+active_users.csv
+top_25_users.csv
+serviceAccountKey.json
+*firebase-adminsdk*.json
+
+# Next.js website build artifacts
+website/.next/
+website/node_modules/
+website/out/
