@@ -1,5 +1,5 @@
 name: pulse
-description: A premium music streaming app powered by YouTube Music.
+description: An open-source Flutter & Rust music player for Android and Windows.
 publish_to: 'none'
 version: 3.5.5+11
 

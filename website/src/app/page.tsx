@@ -175,7 +175,7 @@ export default async function HomePage() {
     },
     description:
       "Free, ad-free, open-source Flutter & Rust music player with 3D-flip synced lyrics, 10-band EQ, DJ crossfade, offline caching, and audio recognition.",
-    image: "https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png",
+    image: `${siteUrl}/banner.png`,
   };
 
   return (
@@ -193,7 +193,8 @@ export default async function HomePage() {
           </div>
 
           <h1 className="mb-5 text-4xl font-extrabold leading-[1.06] tracking-tight sm:text-5xl lg:text-6xl">
-            Pulse — Music that feels <span className="pulse-grad-text">alive.</span>
+            Pulse — Open-Source Music Player That Feels{" "}
+            <span className="pulse-grad-text">alive.</span>
           </h1>
 
           <p className="mx-auto mb-8 max-w-xl text-base leading-relaxed text-white/65 sm:text-lg lg:mx-0">
@@ -338,6 +339,44 @@ export default async function HomePage() {
           </p>
         </div>
         <ScreenshotShowcase />
+      </section>
+
+      {/* Why Pulse — Long-tail SEO & Overview */}
+      <section className="py-10">
+        <div className="glass-card rounded-[32px] p-7 sm:p-10">
+          <div className="mx-auto mb-8 max-w-2xl text-center">
+            <h2 className="mb-2 text-2xl font-extrabold tracking-tight sm:text-3xl">
+              Why Choose <span className="pulse-grad-text">Pulse Music</span>?
+            </h2>
+            <p className="text-sm text-white/65">
+              A free, ad-free music streaming and offline player built for listeners on Android and
+              Windows.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-6 text-sm leading-relaxed text-white/70 md:grid-cols-3">
+            <div>
+              <h3 className="mb-1.5 font-bold text-white">Ad-Free Open-Source Streaming</h3>
+              <p>
+                No audio ads, no banner clutter, and no monthly paywalls. Pulse is licensed under
+                GPL-3.0 so anyone can inspect the source code on GitHub.
+              </p>
+            </div>
+            <div>
+              <h3 className="mb-1.5 font-bold text-white">Synced Lyrics &amp; Offline Caching</h3>
+              <p>
+                Cache tracks and playlists locally with square cover art and 3D-flip synced lyrics
+                for uninterrupted listening without an internet connection.
+              </p>
+            </div>
+            <div>
+              <h3 className="mb-1.5 font-bold text-white">Easy Playlist Migration</h3>
+              <p>
+                Import your existing playlists from Spotify and YouTube Music in seconds, customize
+                sound with the 10-band equalizer, and resume sessions instantly.
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   );

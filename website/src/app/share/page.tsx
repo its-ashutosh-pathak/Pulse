@@ -94,8 +94,8 @@ export default function SharePage() {
     <main className="mx-auto flex min-h-[75vh] max-w-lg items-center justify-center px-6 py-12">
       <div className="glass-card w-full overflow-hidden rounded-3xl shadow-[0_24px_80px_rgba(0,0,0,0.7)]">
         <img
-          src="https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png"
-          alt="Pulse Banner"
+          src="/banner.png"
+          alt="Pulse Music — Free Open-Source Music Player Banner"
           className="w-full"
         />
         <div className="p-6 sm:p-7">

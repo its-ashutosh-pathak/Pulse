@@ -32,7 +32,7 @@ export const metadata: Metadata = {
     "offline music player Windows Android",
     "synced lyrics music player",
     "Spotify playlist import",
-    "YouTube Music open source client",
+    "open source music client",
     "Ashutosh Pathak Pulse",
   ],
   authors: [{ name: "Ashutosh Pathak", url: "https://github.com/its-ashutosh-pathak" }],
@@ -66,10 +66,10 @@ export const metadata: Metadata = {
       "Ad-free, open-source music player with 3D-flip synced lyrics, custom DJ crossfade, 10-band EQ, offline caching & Rust audio recognition.",
     images: [
       {
-        url: "https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png",
+        url: "/banner.png",
         width: 1280,
         height: 640,
-        alt: "Pulse Music Player",
+        alt: "Pulse Music — Free Open-Source Music Player",
       },
     ],
   },
@@ -78,9 +78,7 @@ export const metadata: Metadata = {
     title: "Pulse — Free Open-Source Music Player",
     description:
       "Ad-free, open-source music player for Android & Windows with 3D-flip synced lyrics, 10-band EQ, offline caching & Rust audio recognition.",
-    images: [
-      "https://raw.githubusercontent.com/its-ashutosh-pathak/Pulse/main/assets/PULSE.png",
-    ],
+    images: ["/banner.png"],
   },
 };
 

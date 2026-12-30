@@ -158,7 +158,7 @@ export function ScreenshotShowcase() {
                     <div className="overflow-hidden rounded-[26px] bg-black sm:rounded-[30px]">
                       <img
                         src={`/screenshots/${shot.file}`}
-                        alt={shot.label}
+                        alt={`Pulse Music — ${shot.label}`}
                         className="block h-auto w-full object-cover"
                       />
                     </div>
@@ -220,7 +220,7 @@ export function ScreenshotShowcase() {
                 <motion.img
                   key={shots[safeIndex].file}
                   src={`/screenshots/${shots[safeIndex].file}`}
-                  alt={shots[safeIndex].label}
+                  alt={`Pulse Music — ${shots[safeIndex].label}`}
                   custom={direction}
                   initial={{ opacity: 0, x: direction * 60 }}
                   animate={{ opacity: 1, x: 0 }}

@@ -22,7 +22,7 @@ export function HeroPhoneFan() {
         <div className="overflow-hidden rounded-[22px] bg-black sm:rounded-[26px]">
           <img
             src="/screenshots/1-Home.jpeg"
-            alt="Pulse Home Feed"
+            alt="Pulse Music open-source Android player home screen"
             className="block h-auto w-full object-cover"
           />
         </div>
@@ -39,7 +39,7 @@ export function HeroPhoneFan() {
         <div className="overflow-hidden rounded-[26px] bg-black sm:rounded-[30px]">
           <img
             src="/screenshots/2-Player.jpeg"
-            alt="Pulse Now Playing"
+            alt="Pulse Music now playing screen with squiggly seekbar"
             className="block h-auto w-full object-cover"
           />
         </div>
@@ -56,7 +56,7 @@ export function HeroPhoneFan() {
         <div className="overflow-hidden rounded-[22px] bg-black sm:rounded-[26px]">
           <img
             src="/screenshots/8-Search.jpeg"
-            alt="Pulse Search and Recognition"
+            alt="Pulse Music search and Rust audio recognition screen"
             className="block h-auto w-full object-cover"
           />
         </div>

@@ -13,6 +13,9 @@
   <img src="https://img.shields.io/badge/Firebase-Integrated-FFCA28?logo=firebase" alt="Firebase">
   <img src="https://img.shields.io/badge/Rust-Native_FFI-000000?logo=rust" alt="Rust">
   <img src="https://img.shields.io/badge/License-GPLv3-blue" alt="License">
+  <a href="https://pulse-by-ap.vercel.app">
+    <img src="https://img.shields.io/badge/Official_Website-pulse--by--ap.vercel.app-D01CFF?logo=vercel&logoColor=white" alt="Official Website">
+  </a>
   <a href="https://github.com/its-ashutosh-pathak/Pulse/releases/latest">
     <img src="https://img.shields.io/badge/Downloads-APK_%2F_EXE-success" alt="Downloads">
   </a>
