@@ -209,7 +209,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     child: GestureDetector(
                       onTap: () => setState(() {
                         _activeTimeframe = tf;
-                        _loadStats(force: true);
+                        _loadStats();
                       }),
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 200),
@@ -733,10 +733,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             Icon(LucideIcons.bell, size: 24, color: accent),
             if (userId != null)
               if (isAdmin)
-                StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance.collection('support_channels').where('unreadByAdmin', isEqualTo: true).snapshots(),
-                  builder: (context, snapshot) {
-                    final count = snapshot.data?.docs.length ?? 0;
+                Builder(
+                  builder: (context) {
+                    final count = ref.watch(adminUnreadCountProvider).valueOrNull ?? 0;
                     if (count == 0) return const SizedBox.shrink();
                     return Positioned(
                       right: 0, top: 0,
@@ -749,26 +748,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   },
                 )
               else
-                StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance
-                      .collection('support_messages')
-                      .where(Filter.or(
-                        Filter('userId', isEqualTo: userId),
-                        Filter('isAnnouncement', isEqualTo: true)
-                      ))
-                      .orderBy('timestamp', descending: false)
-                      .snapshots(),
-                  builder: (context, snapshot) {
-                    final docs = snapshot.data?.docs ?? [];
-                    int count = 0;
-                    for (var doc in docs) {
-                      final data = doc.data() as Map<String, dynamic>;
-                      final time = (data['timestamp'] as Timestamp?)?.millisecondsSinceEpoch ?? 0;
-                      final isMe = data['senderId'] == userId;
-                      if (!isMe && time > ref.watch(unreadBadgeTimeProvider)) {
-                        count++;
-                      }
-                    }
+                Builder(
+                  builder: (context) {
+                    final sinceMs = ref.watch(unreadBadgeTimeProvider);
+                    final count = ref
+                            .watch(userUnreadCountProvider((userId: userId, sinceMs: sinceMs)))
+                            .valueOrNull ??
+                        0;
                     if (count == 0) return const SizedBox.shrink();
                     return Positioned(
                       right: 0, top: 0,

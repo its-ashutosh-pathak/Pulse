@@ -24,6 +24,7 @@ import '../../services/ytmusic_api.dart';
 import 'package:pulse/l10n/generated/app_localizations.dart';
 import '../artist/artist_screen.dart';
 import '../../data/models/artist.dart';
+
 /// Home screen — port of Home.jsx.
 /// Shows greeting, recent playlists grid, and horizontal-scrolling song sections.
 class HomeScreen extends ConsumerStatefulWidget {
@@ -308,13 +309,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             Icon(LucideIcons.bell, size: 24, color: accent),
             if (userId != null)
               if (isAdmin)
-                StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance
-                      .collection('support_channels')
-                      .where('unreadByAdmin', isEqualTo: true)
-                      .snapshots(),
-                  builder: (context, snapshot) {
-                    final count = snapshot.data?.docs.length ?? 0;
+                Builder(
+                  builder: (context) {
+                    final count = ref.watch(adminUnreadCountProvider).valueOrNull ?? 0;
                     if (count == 0) return const SizedBox.shrink();
                     return Positioned(
                       right: 0,
@@ -338,38 +335,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   },
                 )
               else
-                StreamBuilder<QuerySnapshot>(
-                  stream: FirebaseFirestore.instance
-                      .collection('support_messages')
-                      .where(
-                        Filter.or(
-                          Filter('userId', isEqualTo: userId),
-                          Filter('isAnnouncement', isEqualTo: true),
-                        ),
-                      )
-                      // Only fetch messages newer than the last time user opened chat.
-                      // Defaults to 7 days ago for new users. This replaces streaming
-                      // ALL messages ever — now only a handful of docs are watched.
-                      .where(
-                        'timestamp',
-                        isGreaterThan: Timestamp.fromMillisecondsSinceEpoch(
-                          ref.watch(unreadBadgeTimeProvider) > 0
-                              ? ref.watch(unreadBadgeTimeProvider)
-                              : DateTime.now()
-                                  .subtract(const Duration(days: 7))
-                                  .millisecondsSinceEpoch,
-                        ),
-                      )
-                      .orderBy('timestamp', descending: false)
-                      .snapshots(),
-                  builder: (context, snapshot) {
-                    final docs = snapshot.data?.docs ?? [];
-                    int count = 0;
-                    for (var doc in docs) {
-                      final data = doc.data() as Map<String, dynamic>;
-                      final isMe = data['senderId'] == userId;
-                      if (!isMe) count++;
-                    }
+                Builder(
+                  builder: (context) {
+                    final sinceMs = ref.watch(unreadBadgeTimeProvider);
+                    final count = ref
+                            .watch(userUnreadCountProvider((userId: userId, sinceMs: sinceMs)))
+                            .valueOrNull ??
+                        0;
                     if (count == 0) return const SizedBox.shrink();
                     return Positioned(
                       right: 0,

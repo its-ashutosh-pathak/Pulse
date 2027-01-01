@@ -60,10 +60,276 @@ class StatsNotifier extends Notifier<StatsState> {
   final _db = FirebaseFirestore.instance;
   DateTime? _lastLoaded;
   String? _lastTimeframe;
+  StatsState? _baseState;
+  int _accountDays = 1;
   bool _isBackfilling = false;
+
+  static const _cacheTtl = Duration(minutes: 30);
 
   @override
   StatsState build() => const StatsState();
+
+  /// Serialize maps safely for SharedPreferences (converting Firestore Timestamps to ms).
+  dynamic _toJsonSafe(dynamic value) {
+    if (value is Timestamp) return {'__tsMs': value.millisecondsSinceEpoch};
+    if (value is Map) {
+      return value.map((k, v) => MapEntry(k.toString(), _toJsonSafe(v)));
+    }
+    if (value is List) return value.map(_toJsonSafe).toList();
+    return value;
+  }
+
+  /// Restore serialized maps (converting __tsMs back to Timestamp).
+  dynamic _fromJsonSafe(dynamic value) {
+    if (value is Map) {
+      if (value.length == 1 && value.containsKey('__tsMs')) {
+        return Timestamp.fromMillisecondsSinceEpoch((value['__tsMs'] as num).toInt());
+      }
+      return value.map((k, v) => MapEntry(k.toString(), _fromJsonSafe(v)));
+    }
+    if (value is List) return value.map(_fromJsonSafe).toList();
+    return value;
+  }
+
+  Future<void> _saveStatsToCache(
+    String uid,
+    String timeframe,
+    StatsState s, {
+    bool preserveTimestamp = false,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = {
+        'totalMs': s.totalMs,
+        'dailyAvgMinutes': s.dailyAvgMinutes,
+        'lifetimeMs': s.lifetimeMs,
+        'accountDays': _accountDays,
+        'topSongs': _toJsonSafe(s.topSongs),
+        'speedDialSongs': _toJsonSafe(s.speedDialSongs),
+        'recentSongs': _toJsonSafe(s.recentSongs),
+        'topArtists': _toJsonSafe(s.topArtists),
+        'forgottenFavorites': _toJsonSafe(s.forgottenFavorites),
+      };
+      await prefs.setString('stats_cache_${uid}_$timeframe', jsonEncode(payload));
+      if (!preserveTimestamp || !prefs.containsKey('stats_cache_ts_${uid}_$timeframe')) {
+        await prefs.setInt('stats_cache_ts_${uid}_$timeframe', DateTime.now().millisecondsSinceEpoch);
+      }
+    } catch (e) {
+      debugPrint('[Stats] Cache write error: $e');
+    }
+  }
+
+  Future<bool> _tryHydrateFromCache(String uid, String timeframe) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final tsMs = prefs.getInt('stats_cache_ts_${uid}_$timeframe');
+      if (tsMs == null) return false;
+      final age = DateTime.now().millisecondsSinceEpoch - tsMs;
+      if (age >= _cacheTtl.inMilliseconds) return false;
+
+      final raw = prefs.getString('stats_cache_${uid}_$timeframe');
+      if (raw == null || raw.isEmpty) return false;
+
+      final decoded = _fromJsonSafe(jsonDecode(raw)) as Map<String, dynamic>;
+      List<Map<String, dynamic>> castList(dynamic v) =>
+          (v as List? ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+      if (decoded['accountDays'] != null) {
+        _accountDays = ((decoded['accountDays'] as num).toInt()).clamp(1, 100000);
+      }
+      final baseState = StatsState(
+        totalMs: ((decoded['totalMs'] ?? 0) as num).toInt(),
+        dailyAvgMinutes: ((decoded['dailyAvgMinutes'] ?? 0) as num).toInt(),
+        lifetimeMs: ((decoded['lifetimeMs'] ?? 0) as num).toInt(),
+        topSongs: castList(decoded['topSongs']),
+        speedDialSongs: castList(decoded['speedDialSongs']),
+        recentSongs: castList(decoded['recentSongs']),
+        topArtists: castList(decoded['topArtists']),
+        forgottenFavorites: castList(decoded['forgottenFavorites']),
+        loading: false,
+      );
+      _baseState = baseState;
+      _lastLoaded = DateTime.fromMillisecondsSinceEpoch(tsMs);
+      _lastTimeframe = timeframe;
+      state = _applyPendingBufferToState(prefs, uid, baseState, timeframe: timeframe);
+      debugPrint('[Stats] Served from 30-min local cache ($timeframe, 0 reads)');
+      return true;
+    } catch (e) {
+      debugPrint('[Stats] Cache read error: $e');
+      return false;
+    }
+  }
+
+  /// Overlays any un-flushed local playback buffer onto [base] so Profile stats
+  /// and Recently Played stay 100% live across all timeframes with 0 Firestore reads.
+  StatsState _applyPendingBufferToState(
+    SharedPreferences prefs,
+    String uid,
+    StatsState base, {
+    String? timeframe,
+  }) {
+    final raw = prefs.getString('pending_stats_buffer_$uid');
+    if (raw == null || raw.isEmpty) return base;
+
+    try {
+      final buffer = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      final pendingLifeSec = ((buffer['lifetimeSeconds'] ?? 0) as num).toInt();
+      final pendingDates = Map<String, dynamic>.from((buffer['dates'] ?? <String, dynamic>{}) as Map);
+      final pendingSongs = Map<String, dynamic>.from((buffer['songs'] ?? <String, dynamic>{}) as Map);
+      final pendingArtists = Map<String, dynamic>.from((buffer['artists'] ?? <String, dynamic>{}) as Map);
+
+      final tf = timeframe ?? _lastTimeframe;
+      int pendingPeriodSec = pendingLifeSec;
+      if (tf != null && tf != 'lifetime' && pendingDates.isNotEmpty) {
+        final days = {'day': 0, 'week': 7, 'month': 30, 'year': 365}[tf] ?? 7;
+        final cutoff = DateTime.now().subtract(Duration(days: days)).toIso8601String().split('T')[0];
+        pendingPeriodSec = 0;
+        pendingDates.forEach((date, secVal) {
+          if (date.compareTo(cutoff) >= 0) {
+            pendingPeriodSec += (secVal as num).toInt();
+          }
+        });
+      }
+
+      List<Map<String, dynamic>> mergeSongs(List<Map<String, dynamic>> source) {
+        final byId = <String, Map<String, dynamic>>{
+          for (final s in source)
+            if (s['videoId'] != null) s['videoId'] as String: Map<String, dynamic>.from(s),
+        };
+        pendingSongs.forEach((videoId, val) {
+          final p = Map<String, dynamic>.from(val as Map);
+          final cur = byId[videoId];
+          final lastMs = ((p['lastPlayedMs'] ?? DateTime.now().millisecondsSinceEpoch) as num).toInt();
+          final rawCover = (p['cover'] as String?) ?? '';
+          final cover = rawCover.isNotEmpty
+              ? rawCover
+              : ((cur?['cover'] as String?) ?? (cur?['thumbnail'] as String?) ?? '');
+          byId[videoId] = {
+            ...?cur,
+            'videoId': videoId,
+            'title': p['title'] ?? cur?['title'] ?? '',
+            'artist': p['artist'] ?? cur?['artist'] ?? '',
+            'cover': cover,
+            'thumbnail': cover,
+            'totalSeconds': ((cur?['totalSeconds'] ?? 0) as num).toInt() +
+                ((p['totalSeconds'] ?? 0) as num).toInt(),
+            'playCount': ((cur?['playCount'] ?? 0) as num).toInt() +
+                ((p['playCount'] ?? 0) as num).toInt(),
+            'lastPlayedAt': Timestamp.fromMillisecondsSinceEpoch(lastMs),
+          };
+        });
+        return byId.values.toList();
+      }
+
+      final mergedTop = mergeSongs(base.topSongs)
+        ..sort((a, b) => ((b['playCount'] ?? 0) as num).compareTo((a['playCount'] ?? 0) as num));
+
+      final mergedSpeedDial = mergeSongs(base.speedDialSongs)
+        ..sort((a, b) => ((b['playCount'] ?? 0) as num).compareTo((a['playCount'] ?? 0) as num));
+
+      final mergedRecent = mergeSongs(base.recentSongs)
+        ..sort((a, b) {
+          final aMs = a['lastPlayedAt'] is Timestamp
+              ? (a['lastPlayedAt'] as Timestamp).millisecondsSinceEpoch
+              : 0;
+          final bMs = b['lastPlayedAt'] is Timestamp
+              ? (b['lastPlayedAt'] as Timestamp).millisecondsSinceEpoch
+              : 0;
+          return bMs.compareTo(aMs);
+        });
+
+      final artistByKey = <String, Map<String, dynamic>>{
+        for (final a in base.topArtists)
+          ((a['artistKey'] ?? a['artist'] ?? '') as String): Map<String, dynamic>.from(a),
+      };
+      pendingArtists.forEach((key, val) {
+        final p = Map<String, dynamic>.from(val as Map);
+        final cur = artistByKey[key];
+        final rawCover = (p['cover'] as String?) ?? '';
+        final cover = rawCover.isNotEmpty
+            ? rawCover
+            : ((cur?['cover'] as String?) ?? (cur?['thumbnail'] as String?) ?? '');
+        artistByKey[key] = {
+          ...?cur,
+          'artistKey': key,
+          'artist': p['artist'] ?? cur?['artist'] ?? '',
+          'cover': cover,
+          'thumbnail': cover,
+          'totalSeconds': ((cur?['totalSeconds'] ?? 0) as num).toInt() +
+              ((p['totalSeconds'] ?? 0) as num).toInt(),
+          'playCount': ((cur?['playCount'] ?? 0) as num).toInt() +
+              ((p['playCount'] ?? 0) as num).toInt(),
+        };
+      });
+      final mergedArtists = artistByKey.values.toList()
+        ..sort((a, b) => ((b['totalSeconds'] ?? 0) as num).compareTo((a['totalSeconds'] ?? 0) as num));
+
+      final filteredForgotten = base.forgottenFavorites
+          .where((s) => !pendingSongs.containsKey(s['videoId']))
+          .toList();
+
+      final newLifetimeMs = base.lifetimeMs + (pendingLifeSec * 1000);
+      final newDailyAvg = _accountDays > 0
+          ? (newLifetimeMs / 60000 / _accountDays).round()
+          : base.dailyAvgMinutes;
+
+      return base.copyWith(
+        totalMs: base.totalMs + (pendingPeriodSec * 1000),
+        dailyAvgMinutes: newDailyAvg,
+        lifetimeMs: newLifetimeMs,
+        topSongs: mergedTop.take(18).toList(),
+        speedDialSongs: mergedSpeedDial.take(18).toList(),
+        recentSongs: mergedRecent.take(15).toList(),
+        topArtists: mergedArtists.take(10).toList(),
+        forgottenFavorites: filteredForgotten,
+      );
+    } catch (_) {
+      return base;
+    }
+  }
+
+  /// Promotes the current live [state] (which already includes the flushed buffer)
+  /// to [_baseState] so subsequent local updates don't lose flushed plays.
+  void onBufferFlushed() {
+    if (_baseState != null) {
+      _baseState = state;
+    }
+  }
+
+  /// Updates live session stats & Recently Played immediately in memory (0 Firestore reads/writes).
+  Future<void> recordLocalRecentPlay({
+    required String videoId,
+    required String title,
+    required String artist,
+    required String cover,
+  }) async {
+    final uid = ref.read(authProvider).user?.uid;
+    if (uid == null) {
+      final current = List<Map<String, dynamic>>.from(state.recentSongs);
+      current.removeWhere((s) => s['videoId'] == videoId);
+      current.insert(0, {
+        'videoId': videoId,
+        'title': title,
+        'artist': artist,
+        'cover': cover,
+        'thumbnail': cover,
+        'lastPlayedAt': Timestamp.now(),
+      });
+      state = state.copyWith(recentSongs: current.take(15).toList());
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    if (_baseState != null) {
+      state = _applyPendingBufferToState(prefs, uid, _baseState!, timeframe: _lastTimeframe);
+    } else if (_lastTimeframe != null) {
+      final hydrated = await _tryHydrateFromCache(uid, _lastTimeframe!);
+      if (!hydrated) {
+        state = _applyPendingBufferToState(prefs, uid, const StatsState(), timeframe: _lastTimeframe);
+      }
+    } else {
+      state = _applyPendingBufferToState(prefs, uid, const StatsState());
+    }
+  }
 
   Future<void> loadStats(String timeframe, {bool force = false}) async {
     final user = ref.read(authProvider).user;
@@ -72,66 +338,56 @@ class StatsNotifier extends Notifier<StatsState> {
       return;
     }
 
-    // Skip if same timeframe loaded within last 5 minutes (cache hit)
+    final uid = user.uid;
+
+    // 1. Check 30-minute in-memory cache
     final isFresh = _lastLoaded != null &&
         _lastTimeframe == timeframe &&
-        DateTime.now().difference(_lastLoaded!).inMinutes < 5;
+        DateTime.now().difference(_lastLoaded!) < _cacheTtl;
     if (isFresh && !force && state.topSongs.isNotEmpty) return;
+
+    // 2. Check 30-minute SharedPreferences cache (persists across app restarts)
+    if (!force) {
+      final hydrated = await _tryHydrateFromCache(uid, timeframe);
+      if (hydrated) return;
+    }
+
+    // 3. Flush any pending buffered writes BEFORE reading fresh stats
+    await ref.read(authProvider.notifier).flushPendingStats(uid);
 
     // Only show spinner on very first load (no existing data)
     if (state.topSongs.isEmpty && state.topArtists.isEmpty) {
       state = state.copyWith(loading: true);
     }
 
-    final uid = user.uid;
-    debugPrint('[Stats] Loading stats for uid=$uid timeframe=$timeframe');
+    debugPrint('[Stats] Loading stats from Firestore for uid=$uid timeframe=$timeframe');
     final days = {'day': 0, 'week': 7, 'month': 30, 'year': 365}[timeframe] ?? 7;
     final cutoffString = DateTime.now()
         .subtract(Duration(days: days))
         .toIso8601String()
         .split('T')[0];
 
-    // Run each query independently — one failing won't kill the rest
-    DocumentSnapshot<Map<String, dynamic>>? userDocSnap;
-    try {
-      userDocSnap = await _db.collection('users').doc(uid).get();
-    } catch (e) {
-      debugPrint('[Stats] user doc error: $e');
+    // Reuse user doc already fetched by AuthNotifier on startup when available (saves 1 read)
+    Map<String, dynamic>? userData =
+        force ? null : ref.read(authProvider.notifier).getCachedUserDoc(uid);
+    if (userData == null) {
+      try {
+        final userDocSnap = await _db.collection('users').doc(uid).get();
+        userData = userDocSnap.data();
+      } catch (e) {
+        debugPrint('[Stats] user doc error: $e');
+      }
     }
 
     final isLifetime = timeframe == 'day';
     final cutoffTimestamp = Timestamp.fromDate(DateTime.now().subtract(Duration(days: days)));
 
-    // Set appropriate document limits based on timeframe window:
-    // week (7d): 150 songs / 75 artists
-    // month (30d): 300 songs / 150 artists
-    // year (365d): 1000 songs / 500 artists
-    final int songFetchLimit = timeframe == 'year' ? 1000 : timeframe == 'month' ? 300 : 150;
+    // Merged songStats limits:
+    // - recentAndWindowSnap: ordered by lastPlayedAt desc (covers recent 15, Speed Dial 15d, and week/month/year top songs)
+    // - allSongsSnap: ordered by playCount desc limit(200) (covers Forgotten Favorites and lifetime top songs)
+    final int recentWindowLimit = timeframe == 'year' ? 1000 : timeframe == 'month' ? 300 : 150;
     final int artistFetchLimit = timeframe == 'year' ? 500 : timeframe == 'month' ? 150 : 75;
 
-    // Top Songs query:
-    // If 'day': show lifetime most played songs (ordered by playCount descending)
-    // If 'week'/'month'/'year': show songs played within that timeframe (ordered by lastPlayedAt)
-    final Future<QuerySnapshot<Map<String, dynamic>>?> songStatsFuture = isLifetime
-        ? _safeGet(
-            _db.collection('users').doc(uid).collection('songStats')
-                .orderBy('playCount', descending: true)
-                .limit(50)
-                .get(),
-            'songStats (lifetime)',
-          )
-        : _safeGet(
-            _db.collection('users').doc(uid).collection('songStats')
-                .where('lastPlayedAt', isGreaterThanOrEqualTo: cutoffTimestamp)
-                .orderBy('lastPlayedAt', descending: true)
-                .limit(songFetchLimit)
-                .get(),
-            'songStats ($timeframe)',
-          );
-
-    // Top Artists query:
-    // If 'day': show lifetime most listened artists (ordered by totalSeconds descending)
-    // If 'week'/'month'/'year': show artists listened to within that timeframe
     final Future<QuerySnapshot<Map<String, dynamic>>?> artistStatsFuture = isLifetime
         ? _safeGet(
             _db.collection('users').doc(uid).collection('artistStats')
@@ -149,58 +405,40 @@ class StatsNotifier extends Notifier<StatsState> {
             'artistStats ($timeframe)',
           );
 
-    // Speed Dial query: ALWAYS top songs of last 15 days, completely decoupled from profile timeframe
-    final fifteenDaysAgo = Timestamp.fromDate(DateTime.now().subtract(const Duration(days: 15)));
-    final Future<QuerySnapshot<Map<String, dynamic>>?> speedDialFuture =
-        state.speedDialSongs.isNotEmpty && !force
-            ? Future.value(null)
-            : _safeGet(
-                _db.collection('users').doc(uid).collection('songStats')
-                    .where('lastPlayedAt', isGreaterThanOrEqualTo: fifteenDaysAgo)
-                    .orderBy('lastPlayedAt', descending: true)
-                    .limit(100)
-                    .get(),
-                'speedDialStats (15 days)',
-              );
-
-    // Fire all 6 independent Firestore reads in parallel for maximum speed.
+    // Fire only 4 parallel Firestore reads (down from 6) by reusing snapshots in memory.
     final results = await Future.wait([
       _safeGet(
         _db.collection('users').doc(uid).collection('listeningStats')
             .where('date', isGreaterThanOrEqualTo: cutoffString).get(),
         'listeningStats (period)',
       ),
-      songStatsFuture,
       _safeGet(
         _db.collection('users').doc(uid).collection('songStats')
-            .orderBy('lastPlayedAt', descending: true).limit(15).get(),
-        'recentStats',
+            .orderBy('lastPlayedAt', descending: true)
+            .limit(recentWindowLimit)
+            .get(),
+        'recentAndWindowStats',
       ),
       _safeGet(
         _db.collection('users').doc(uid).collection('songStats')
             .orderBy('playCount', descending: true)
             .limit(200)
             .get(),
-        'allSongStats (forgotten)',
+        'allSongStats (lifetime + forgotten)',
       ),
       artistStatsFuture,
-      speedDialFuture,
     ]);
 
-    final periodSnap    = results[0];
-    final songSnap      = results[1];
-    final recentSnap    = results[2];
-    final allSongsSnap  = results[3];
-    final artistSnap    = results[4];
-    final speedDialSnap = results[5];
+    final periodSnap          = results[0];
+    final recentAndWindowSnap = results[1];
+    final allSongsSnap        = results[2];
+    final artistSnap          = results[3];
 
-
-    debugPrint('[Stats] Results — period:${periodSnap?.docs.length ?? 'null'}, songs:${songSnap?.docs.length ?? 'null'}, artists:${artistSnap?.docs.length ?? 'null'}');
+    debugPrint('[Stats] Results — period:${periodSnap?.docs.length ?? 'null'}, recentWindow:${recentAndWindowSnap?.docs.length ?? 'null'}, allSongs:${allSongsSnap?.docs.length ?? 'null'}, artists:${artistSnap?.docs.length ?? 'null'}');
 
     // Lifetime stats
     int lifetimeSeconds = 0;
     int accountDays = 1;
-    final userData = userDocSnap?.data();
 
     if (userData != null && userData.containsKey('lifetimeTotalSeconds')) {
       lifetimeSeconds = ((userData['lifetimeTotalSeconds'] ?? 0) as num).toInt();
@@ -240,6 +478,10 @@ class StatsNotifier extends Notifier<StatsState> {
               'lifetimeTotalSeconds': lifetimeSeconds,
               'firstListenedDate': firstListenedDate,
             }, SetOptions(merge: true));
+            ref.read(authProvider.notifier).updateCachedUserDoc(uid, {
+              'lifetimeTotalSeconds': lifetimeSeconds,
+              'firstListenedDate': firstListenedDate,
+            });
           } catch (e) {
             debugPrint('[Stats] Backfill save error: $e');
           }
@@ -249,6 +491,7 @@ class StatsNotifier extends Notifier<StatsState> {
       }
     }
 
+    _accountDays = accountDays > 0 ? accountDays : 1;
     final dailyAvgMinutes = accountDays > 0
         ? (lifetimeSeconds / 60 / accountDays).round()
         : 0;
@@ -261,42 +504,57 @@ class StatsNotifier extends Notifier<StatsState> {
       }
     }
 
-    // Map top songs — ensure 'thumbnail' key exists for UI compatibility
-    final topSongsUnsorted = songSnap?.docs.map((d) {
+    // Map recentWindowDocs once for recentSongs, speedDialSongs, and timeframe topSongs
+    final recentWindowMaps = recentAndWindowSnap?.docs.map((d) {
       final data = Map<String, dynamic>.from(d.data());
-      // UI reads s['thumbnail'] first, but we store as 'cover'
       data['thumbnail'] ??= data['cover'] ?? '';
       return data;
     }).toList() ?? [];
 
+    final allSongDocs = allSongsSnap?.docs ?? [];
+    final allSongMaps = allSongDocs.map((d) {
+      final data = Map<String, dynamic>.from(d.data());
+      data['thumbnail'] ??= data['cover'] ?? '';
+      return data;
+    }).toList();
+
+    DateTime? extractLastPlayed(Map<String, dynamic> s) {
+      final raw = s['lastPlayedAt'];
+      if (raw is Timestamp) return raw.toDate();
+      return null;
+    }
+
+    // Map top songs — exact same sorting/filtering logic as before
+    final List<Map<String, dynamic>> topSongsUnsorted;
+    if (isLifetime) {
+      topSongsUnsorted = List<Map<String, dynamic>>.from(allSongMaps);
+    } else {
+      final cutoffDt = cutoffTimestamp.toDate();
+      topSongsUnsorted = recentWindowMaps.where((s) {
+        final lp = extractLastPlayed(s);
+        return lp != null && !lp.isBefore(cutoffDt);
+      }).toList();
+    }
     topSongsUnsorted.sort((a, b) => ((b['playCount'] ?? 0) as num).compareTo((a['playCount'] ?? 0) as num));
     final topSongs = topSongsUnsorted.take(18).toList();
 
     // Map Speed Dial songs (ALWAYS top songs of last 15 days)
-    final List<Map<String, dynamic>> speedDialSongs;
-    if (speedDialSnap != null) {
-      final list = speedDialSnap.docs.map((d) {
-        final data = Map<String, dynamic>.from(d.data());
-        data['thumbnail'] ??= data['cover'] ?? '';
-        return data;
-      }).toList();
-      list.sort((a, b) => ((b['playCount'] ?? 0) as num).compareTo((a['playCount'] ?? 0) as num));
-      speedDialSongs = list.take(18).toList();
-    } else {
-      speedDialSongs = state.speedDialSongs;
-    }
+    final fifteenDaysAgoDt = DateTime.now().subtract(const Duration(days: 15));
+    final speedDialList = recentWindowMaps.where((s) {
+      final lp = extractLastPlayed(s);
+      return lp != null && !lp.isBefore(fifteenDaysAgoDt);
+    }).toList();
+    speedDialList.sort((a, b) => ((b['playCount'] ?? 0) as num).compareTo((a['playCount'] ?? 0) as num));
+    final speedDialSongs = speedDialList.take(18).toList();
 
-    // Map recent songs
-    final recentSongsList = recentSnap?.docs.map((d) {
-      final data = Map<String, dynamic>.from(d.data());
-      data['thumbnail'] ??= data['cover'] ?? '';
-      return data;
-    }).toList() ?? [];
+    // Map recent songs (top 15 ordered by lastPlayedAt desc)
+    final recentSongsList = recentWindowMaps.take(15).toList();
 
-    // Map top artists — ensure 'thumbnail' key exists for UI compatibility
+    // Map top artists — ensure 'thumbnail' and 'artistKey' exist for UI & buffer merge
     final topArtistsUnsorted = artistSnap?.docs.map((d) {
       final data = Map<String, dynamic>.from(d.data());
       data['thumbnail'] ??= data['cover'] ?? '';
+      data['artistKey'] ??= d.id;
       return data;
     }).toList() ?? [];
 
@@ -310,14 +568,7 @@ class StatsNotifier extends Notifier<StatsState> {
     //   2. Its play count is above the user's personal average
     // Fallback: if fewer than 15 qualify, relax the recency window to 15 days.
     final List<Map<String, dynamic>> forgottenFavorites;
-    final allSongDocs = allSongsSnap?.docs ?? [];
-    if (allSongDocs.isNotEmpty) {
-      final allSongMaps = allSongDocs.map((d) {
-        final data = Map<String, dynamic>.from(d.data());
-        data['thumbnail'] ??= data['cover'] ?? '';
-        return data;
-      }).toList();
-
+    if (allSongMaps.isNotEmpty) {
       // Compute the user's average play count across all their songs
       final totalPlayCount = allSongMaps.fold<num>(
         0, (acc, s) => acc + ((s['playCount'] ?? 0) as num));
@@ -326,16 +577,9 @@ class StatsNotifier extends Notifier<StatsState> {
       final thirtyDaysAgo = DateTime.now().subtract(const Duration(days: 30));
       final fifteenDaysAgo = DateTime.now().subtract(const Duration(days: 15));
 
-      // Helper: extract lastPlayedAt as DateTime from a song map
-      DateTime? lastPlayed(Map<String, dynamic> s) {
-        final raw = s['lastPlayedAt'];
-        if (raw is Timestamp) return raw.toDate();
-        return null;
-      }
-
       // Primary: above average + not played in 30 days
       var forgotten = allSongMaps.where((s) {
-        final lp = lastPlayed(s);
+        final lp = extractLastPlayed(s);
         final count = (s['playCount'] ?? 0) as num;
         return lp != null && lp.isBefore(thirtyDaysAgo) && count >= avgPlayCount;
       }).toList();
@@ -343,7 +587,7 @@ class StatsNotifier extends Notifier<StatsState> {
       // Fallback: relax to 15 days if we don't have enough
       if (forgotten.length < 15) {
         forgotten = allSongMaps.where((s) {
-          final lp = lastPlayed(s);
+          final lp = extractLastPlayed(s);
           final count = (s['playCount'] ?? 0) as num;
           return lp != null && lp.isBefore(fifteenDaysAgo) && count >= avgPlayCount;
         }).toList();
@@ -360,7 +604,7 @@ class StatsNotifier extends Notifier<StatsState> {
     _lastLoaded = DateTime.now();
     _lastTimeframe = timeframe;
 
-    state = state.copyWith(
+    final fetchedState = StatsState(
       totalMs: periodSeconds * 1000,
       dailyAvgMinutes: dailyAvgMinutes,
       lifetimeMs: lifetimeSeconds * 1000,
@@ -372,14 +616,20 @@ class StatsNotifier extends Notifier<StatsState> {
       loading: false,
     );
 
+    _baseState = fetchedState;
+    await _saveStatsToCache(uid, timeframe, fetchedState);
+    final prefs = await SharedPreferences.getInstance();
+    state = _applyPendingBufferToState(prefs, uid, fetchedState, timeframe: timeframe);
+
     // Kick off async enrichment of artists & repair of any letterboxed recent covers
-    _enrichArtists(topArtists, timeframe);
-    _repairRecentCovers(uid, recentSongsList);
+    _enrichArtists(state.topArtists, timeframe, uid);
+    _repairRecentCovers(uid, state.recentSongs, timeframe);
   }
 
   Future<void> _repairRecentCovers(
     String uid,
     List<Map<String, dynamic>> recentSongs,
+    String timeframe,
   ) async {
     if (recentSongs.isEmpty) return;
 
@@ -477,11 +727,18 @@ class StatsNotifier extends Notifier<StatsState> {
           recentSongs: updatedRecent,
           speedDialSongs: fixedSpeedDial,
         );
+        if (_lastTimeframe == timeframe && _baseState != null) {
+          _baseState = _baseState!.copyWith(
+            recentSongs: updatedRecent,
+            speedDialSongs: fixedSpeedDial,
+          );
+          await _saveStatsToCache(uid, timeframe, _baseState!, preserveTimestamp: true);
+        }
       }
     } catch (_) {}
   }
 
-  Future<void> _enrichArtists(List<Map<String, dynamic>> artists, String timeframe) async {
+  Future<void> _enrichArtists(List<Map<String, dynamic>> artists, String timeframe, String uid) async {
     if (artists.isEmpty) return;
     
     final musicApi = MusicApi();
@@ -530,7 +787,12 @@ class StatsNotifier extends Notifier<StatsState> {
       }
       
       if (changed && _lastTimeframe == timeframe) {
-        state = state.copyWith(topArtists: List.from(enriched));
+        final updatedArtists = List<Map<String, dynamic>>.from(enriched);
+        state = state.copyWith(topArtists: updatedArtists);
+        if (_baseState != null) {
+          _baseState = _baseState!.copyWith(topArtists: updatedArtists);
+          await _saveStatsToCache(uid, timeframe, _baseState!, preserveTimestamp: true);
+        }
       }
     }
   }

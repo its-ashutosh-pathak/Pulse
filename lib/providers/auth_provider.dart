@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,11 +10,48 @@ import 'package:desktop_webview_auth/desktop_webview_auth.dart';
 import 'package:desktop_webview_auth/google.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'settings_provider.dart';
+import 'stats_provider.dart';
 import 'package:flutter/material.dart';
 import '../core/constants/app_constants.dart';
 
 // ── Auth State ──────────────────────────────────────────────────────────────
 final unreadBadgeTimeProvider = StateProvider<int>((ref) => 0);
+
+final adminUnreadCountProvider = StreamProvider.autoDispose<int>((ref) {
+  return FirebaseFirestore.instance
+      .collection('support_channels')
+      .where('unreadByAdmin', isEqualTo: true)
+      .snapshots()
+      .map((snap) => snap.docs.length);
+});
+
+final userUnreadCountProvider =
+    StreamProvider.autoDispose.family<int, ({String userId, int sinceMs})>((ref, args) {
+  final effectiveSince = args.sinceMs > 0
+      ? args.sinceMs
+      : DateTime.now().subtract(const Duration(days: 7)).millisecondsSinceEpoch;
+  return FirebaseFirestore.instance
+      .collection('support_messages')
+      .where(
+        Filter.or(
+          Filter('userId', isEqualTo: args.userId),
+          Filter('isAnnouncement', isEqualTo: true),
+        ),
+      )
+      .where(
+        'timestamp',
+        isGreaterThan: Timestamp.fromMillisecondsSinceEpoch(effectiveSince),
+      )
+      .orderBy('timestamp', descending: false)
+      .snapshots()
+      .map((snap) {
+        int count = 0;
+        for (final doc in snap.docs) {
+          if (doc.data()['senderId'] != args.userId) count++;
+        }
+        return count;
+      });
+});
 
 class AuthState {
   final User? user;
@@ -64,6 +102,17 @@ class AuthNotifier extends Notifier<AuthState> {
   final _auth = FirebaseAuth.instance;
   final _db = FirebaseFirestore.instance;
   final _googleSignIn = GoogleSignIn();
+  Map<String, dynamic>? _cachedUserDocData;
+  String? _cachedUserDocUid;
+
+  Map<String, dynamic>? getCachedUserDoc(String uid) =>
+      _cachedUserDocUid == uid ? _cachedUserDocData : null;
+
+  void updateCachedUserDoc(String uid, Map<String, dynamic> patch) {
+    if (_cachedUserDocUid == uid && _cachedUserDocData != null) {
+      _cachedUserDocData = {..._cachedUserDocData!, ...patch};
+    }
+  }
 
   @override
   AuthState build() {
@@ -111,13 +160,15 @@ class AuthNotifier extends Notifier<AuthState> {
     );
 
     // 2. BACKGROUND FIRESTORE SYNC
-    // Fire and forget (don't block the UI)
+    // Flush any pending local playback stats first, then sync profile
     _syncFirestoreProfile(firebaseUser, displayName, photoURL);
   }
 
   Future<void> _syncFirestoreProfile(User firebaseUser, String? currentName, String? currentPhoto) async {
     String? displayName = currentName;
     String? photoURL = currentPhoto;
+
+    await flushPendingStats(firebaseUser.uid);
 
     try {
       final docRef = _db.collection('users').doc(firebaseUser.uid);
@@ -133,6 +184,8 @@ class AuthNotifier extends Notifier<AuthState> {
         });
       } else {
         final data = snap.data()!;
+        _cachedUserDocUid = firebaseUser.uid;
+        _cachedUserDocData = data;
         
         // Repair missing fields for affected users & fix race condition
         bool needsRepair = false;
@@ -198,36 +251,40 @@ class AuthNotifier extends Notifier<AuthState> {
         if (photoURL != null) prefs.setString('cached_photoURL_${firebaseUser.uid}', photoURL);
       }
 
-      // Fetch user settings from subcollection
+      // Fetch user settings from subcollection (cache-first after initial sync)
       try {
+        final prefs = await SharedPreferences.getInstance();
+        final hasLocalSettings = prefs.getBool('settings_synced_${firebaseUser.uid}') ?? false;
+
         DocumentSnapshot<Map<String, dynamic>> settingsSnap = await _db
             .collection('users')
             .doc(firebaseUser.uid)
             .collection('settings')
             .doc('preferences')
-            .get(const GetOptions(source: Source.server));
+            .get(const GetOptions(source: Source.serverAndCache));
 
         // Migration fallback 1: the recent typo 'preference'
-        if (!settingsSnap.exists) {
+        if (!settingsSnap.exists && !hasLocalSettings) {
           settingsSnap = await _db
               .collection('users')
               .doc(firebaseUser.uid)
               .collection('settings')
               .doc('preference')
-              .get(const GetOptions(source: Source.server));
+              .get(const GetOptions(source: Source.serverAndCache));
         }
 
         // Migration fallback 2: the very old 'settings_preference/app_settings'
-        if (!settingsSnap.exists) {
+        if (!settingsSnap.exists && !hasLocalSettings) {
           settingsSnap = await _db
               .collection('users')
               .doc(firebaseUser.uid)
               .collection('settings_preference')
               .doc('app_settings')
-              .get(const GetOptions(source: Source.server));
+              .get(const GetOptions(source: Source.serverAndCache));
         }
 
         if (settingsSnap.exists && settingsSnap.data() != null) {
+          await prefs.setBool('settings_synced_${firebaseUser.uid}', true);
           // updateFromBackend sets _firestoreLoaded=true and persists everything
           ref.read(settingsProvider.notifier).updateFromBackend(settingsSnap.data()!);
 
@@ -245,8 +302,9 @@ class AuthNotifier extends Notifier<AuthState> {
           }
         } else {
           // No settings found anywhere (new user).
-          // We MUST mark firestore as loaded so the app knows it can safely start
-          // pushing the default local settings up to Firestore.
+          // Mark synced so future launches don't re-run legacy migration fallbacks,
+          // and mark firestore as loaded so default local settings can push safely.
+          await prefs.setBool('settings_synced_${firebaseUser.uid}', true);
           ref.read(settingsProvider.notifier).markFirestoreLoaded();
         }
       } catch (e) {
@@ -392,8 +450,8 @@ class AuthNotifier extends Notifier<AuthState> {
     if (user == null) return;
 
     final now = DateTime.now();
-    // Throttle updates to once every 5 minutes to save Firestore writes
-    if (_lastActiveUpdate != null && now.difference(_lastActiveUpdate!).inMinutes < 5) {
+    // Throttle updates to once every 30 minutes to save Firestore writes
+    if (_lastActiveUpdate != null && now.difference(_lastActiveUpdate!).inMinutes < 30) {
       return;
     }
     
@@ -409,14 +467,29 @@ class AuthNotifier extends Notifier<AuthState> {
     }
   }
 
-  // ── Update Playback Stats (Direct to Firestore) ──
+  // ── Update Playback Stats (Buffered Locally, Flushed in 1 Batch on Next Open / 30-Min Expiry) ──
+  static const _statsBufferTtlMs = 30 * 60 * 1000;
+  Future<void> _statsOpQueue = Future.value();
+
+  Future<T> _runSerializedStatsOp<T>(Future<T> Function() op) {
+    final completer = Completer<T>();
+    _statsOpQueue = _statsOpQueue.then((_) async {
+      try {
+        completer.complete(await op());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
   Future<void> updatePlaybackStats({
     required String videoId,
     required int secondsListened,
     required String title,
     required String artist,
     String cover = '',
-  }) async {
+  }) => _runSerializedStatsOp(() async {
     final user = _auth.currentUser;
     if (user == null) return;
 
@@ -424,91 +497,243 @@ class AuthNotifier extends Notifier<AuthState> {
     final actualSeconds = secondsListened > 120 ? 120 : secondsListened;
     if (actualSeconds <= 0) return;
 
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final date = DateTime.now().toIso8601String().split('T')[0];
     final artistKeyRaw = (artist.isEmpty ? 'unknown' : artist)
         .toLowerCase()
         .replaceAll(RegExp(r'\s+'), '_')
         .replaceAll(RegExp(r'[^a-z0-9_]'), '');
-    final artistKey = artistKeyRaw.length > 100 ? artistKeyRaw.substring(0, 100) : artistKeyRaw;
+    final artistKeyBase =
+        artistKeyRaw.length > 100 ? artistKeyRaw.substring(0, 100) : artistKeyRaw;
+    final artistKey = artistKeyBase.isEmpty ? 'unknown' : artistKeyBase;
 
+    bool shouldFlush = false;
     try {
-      final batch = _db.batch();
-      
-      // 1. Daily listening bucket
-      final statsRef = _db
-          .collection('users')
-          .doc(user.uid)
-          .collection('listeningStats')
-          .doc(date);
-          
-      batch.set(statsRef, {
-        'date': date,
-        'totalSeconds': FieldValue.increment(actualSeconds),
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'pending_stats_buffer_${user.uid}';
+      final raw = prefs.getString(key);
+      final Map<String, dynamic> buffer = raw != null
+          ? Map<String, dynamic>.from(jsonDecode(raw) as Map)
+          : <String, dynamic>{
+              'firstQueuedAtMs': nowMs,
+              'lifetimeSeconds': 0,
+              'dates': <String, dynamic>{},
+              'songs': <String, dynamic>{},
+              'artists': <String, dynamic>{},
+            };
+
+      buffer['lifetimeSeconds'] = ((buffer['lifetimeSeconds'] ?? 0) as num).toInt() + actualSeconds;
+
+      final dates = Map<String, dynamic>.from((buffer['dates'] ?? <String, dynamic>{}) as Map);
+      dates[date] = ((dates[date] ?? 0) as num).toInt() + actualSeconds;
+      buffer['dates'] = dates;
+
+      final songs = Map<String, dynamic>.from((buffer['songs'] ?? <String, dynamic>{}) as Map);
+      final existingSong = songs[videoId] != null
+          ? Map<String, dynamic>.from(songs[videoId] as Map)
+          : <String, dynamic>{
+              'videoId': videoId,
+              'totalSeconds': 0,
+              'playCount': 0,
+            };
+      existingSong['title'] = title;
+      existingSong['artist'] = artist;
+      existingSong['cover'] = cover;
+      existingSong['totalSeconds'] = ((existingSong['totalSeconds'] ?? 0) as num).toInt() + actualSeconds;
+      existingSong['playCount'] = ((existingSong['playCount'] ?? 0) as num).toInt() + 1;
+      existingSong['lastPlayedMs'] = nowMs;
+      songs[videoId] = existingSong;
+      buffer['songs'] = songs;
+
+      final artists = Map<String, dynamic>.from((buffer['artists'] ?? <String, dynamic>{}) as Map);
+      final existingArtist = artists[artistKey] != null
+          ? Map<String, dynamic>.from(artists[artistKey] as Map)
+          : <String, dynamic>{
+              'artistKey': artistKey,
+              'totalSeconds': 0,
+              'playCount': 0,
+            };
+      existingArtist['artist'] = artist;
+      existingArtist['cover'] = cover;
+      existingArtist['totalSeconds'] =
+          ((existingArtist['totalSeconds'] ?? 0) as num).toInt() + actualSeconds;
+      existingArtist['playCount'] = ((existingArtist['playCount'] ?? 0) as num).toInt() + 1;
+      existingArtist['lastPlayedMs'] = nowMs;
+      artists[artistKey] = existingArtist;
+      buffer['artists'] = artists;
+
+      await prefs.setString(key, jsonEncode(buffer));
+
+      // Keep Recently Played UI updated immediately with 0 Firestore reads/writes.
+      // Await before flushing so it never races with prefs.remove(key) below.
+      await ref.read(statsProvider.notifier).recordLocalRecentPlay(
+        videoId: videoId,
+        title: title,
+        artist: artist,
+        cover: cover,
+      );
+
+      final firstQueuedAtMs = ((buffer['firstQueuedAtMs'] ?? nowMs) as num).toInt();
+      shouldFlush = nowMs - firstQueuedAtMs >= _statsBufferTtlMs;
+    } catch (e) {
+      debugPrint('[Auth] Failed to buffer local stats: $e');
+    }
+
+    if (shouldFlush) {
+      await _flushPendingStatsInternal(user.uid);
+    }
+  });
+
+  /// Flushes all locally buffered playback stats to Firestore in a single batch.
+  Future<void> flushPendingStats(String uid) =>
+      _runSerializedStatsOp(() => _flushPendingStatsInternal(uid));
+
+  Future<void> _flushPendingStatsInternal(String uid) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'pending_stats_buffer_$uid';
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) return;
+
+      final buffer = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      final lifetimeSeconds = ((buffer['lifetimeSeconds'] ?? 0) as num).toInt();
+      final dates = Map<String, dynamic>.from((buffer['dates'] ?? <String, dynamic>{}) as Map);
+      final songs = Map<String, dynamic>.from((buffer['songs'] ?? <String, dynamic>{}) as Map);
+      final artists = Map<String, dynamic>.from((buffer['artists'] ?? <String, dynamic>{}) as Map);
+
+      if (lifetimeSeconds <= 0 && dates.isEmpty && songs.isEmpty && artists.isEmpty) {
+        await prefs.remove(key);
+        return;
+      }
+
+      final List<({void Function(WriteBatch) write, VoidCallback onCommit})> ops = [];
+
+      // 1. Daily listening buckets
+      dates.forEach((date, secVal) {
+        final sec = (secVal as num).toInt();
+        if (sec <= 0) return;
+        final statsRef = _db.collection('users').doc(uid).collection('listeningStats').doc(date);
+        ops.add((
+          write: (b) => b.set(statsRef, {
+                'date': date,
+                'totalSeconds': FieldValue.increment(sec),
+                'updatedAt': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true)),
+          onCommit: () => dates.remove(date),
+        ));
+      });
 
       // 1b. Root user document (lifetime totals)
-      final userRef = _db.collection('users').doc(user.uid);
-      batch.set(userRef, {
-        'lifetimeTotalSeconds': FieldValue.increment(actualSeconds),
-        'lastUpdated': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      if (lifetimeSeconds > 0) {
+        final userRef = _db.collection('users').doc(uid);
+        ops.add((
+          write: (b) => b.set(userRef, {
+                'lifetimeTotalSeconds': FieldValue.increment(lifetimeSeconds),
+                'lastUpdated': FieldValue.serverTimestamp(),
+              }, SetOptions(merge: true)),
+          onCommit: () => buffer['lifetimeSeconds'] = 0,
+        ));
+      }
 
-      // 2. Per-song stats
-      final songRef = _db
-          .collection('users')
-          .doc(user.uid)
-          .collection('songStats')
-          .doc(videoId);
-          
-      batch.set(songRef, {
-        'videoId': videoId,
-        'title': title,
-        'artist': artist,
-        'cover': cover,
-        'totalSeconds': FieldValue.increment(actualSeconds),
-        'playCount': FieldValue.increment(1),
-        'lastPlayedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      // 2. Per-song stats & history (batched together, 1 write per unique song per flush)
+      songs.forEach((videoId, val) {
+        final s = Map<String, dynamic>.from(val as Map);
+        final sec = ((s['totalSeconds'] ?? 0) as num).toInt();
+        final plays = ((s['playCount'] ?? 0) as num).toInt();
+        final lastMs = ((s['lastPlayedMs'] ?? DateTime.now().millisecondsSinceEpoch) as num).toInt();
+        final lastTs = Timestamp.fromMillisecondsSinceEpoch(lastMs);
+        final songRef = _db.collection('users').doc(uid).collection('songStats').doc(videoId);
+        final historyRef = _db.collection('users').doc(uid).collection('history').doc(videoId);
+        ops.add((
+          write: (b) {
+            b.set(songRef, {
+              'videoId': videoId,
+              'title': s['title'] ?? '',
+              'artist': s['artist'] ?? '',
+              'cover': s['cover'] ?? '',
+              'totalSeconds': FieldValue.increment(sec),
+              'playCount': FieldValue.increment(plays),
+              'lastPlayedAt': lastTs,
+            }, SetOptions(merge: true));
+            b.set(historyRef, {
+              'videoId': videoId,
+              'playedAt': lastTs,
+            }, SetOptions(merge: true));
+          },
+          onCommit: () => songs.remove(videoId),
+        ));
+      });
 
       // 3. Per-artist stats
-      final artistRef = _db
-          .collection('users')
-          .doc(user.uid)
-          .collection('artistStats')
-          .doc(artistKey.isEmpty ? 'unknown' : artistKey);
-          
-      batch.set(artistRef, {
-        'artistKey': artistKey.isEmpty ? 'unknown' : artistKey,
-        'artist': artist,
-        'cover': cover,
-        'totalSeconds': FieldValue.increment(actualSeconds),
-        'playCount': FieldValue.increment(1),
-        'lastPlayedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      artists.forEach((artistKey, val) {
+        final a = Map<String, dynamic>.from(val as Map);
+        final sec = ((a['totalSeconds'] ?? 0) as num).toInt();
+        final plays = ((a['playCount'] ?? 0) as num).toInt();
+        final lastMs = ((a['lastPlayedMs'] ?? DateTime.now().millisecondsSinceEpoch) as num).toInt();
+        final artistRef = _db.collection('users').doc(uid).collection('artistStats').doc(artistKey);
+        ops.add((
+          write: (b) => b.set(artistRef, {
+                'artistKey': artistKey,
+                'artist': a['artist'] ?? '',
+                'cover': a['cover'] ?? '',
+                'totalSeconds': FieldValue.increment(sec),
+                'playCount': FieldValue.increment(plays),
+                'lastPlayedAt': Timestamp.fromMillisecondsSinceEpoch(lastMs),
+              }, SetOptions(merge: true)),
+          onCommit: () => artists.remove(artistKey),
+        ));
+      });
 
-      await batch.commit();
-      if (kDebugMode) debugPrint('[Auth] Stats written: videoId=$videoId, seconds=$actualSeconds, artist=$artist');
-      
-      // 4. Update History (separately to not fail the stats batch)
-      await _db
-          .collection('users')
-          .doc(user.uid)
-          .collection('history')
-          .doc(videoId)
-          .set({
-        'videoId': videoId,
-        'playedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
-      
+      // Commit in chunks of <= 220 entries (max 440 Firestore writes, safely below 500-op limit)
+      // and checkpoint after each chunk so a partial failure never double-increments.
+      for (var i = 0; i < ops.length; i += 220) {
+        final chunk = ops.sublist(i, i + 220 > ops.length ? ops.length : i + 220);
+        final batch = _db.batch();
+        for (final op in chunk) {
+          op.write(batch);
+        }
+        await batch.commit();
+        for (final op in chunk) {
+          op.onCommit();
+        }
+        if (i + 220 < ops.length) {
+          buffer['dates'] = dates;
+          buffer['songs'] = songs;
+          buffer['artists'] = artists;
+          await prefs.setString(key, jsonEncode(buffer));
+        }
+      }
+      await prefs.remove(key);
+      // Invalidate cached timeframe snapshots so other tabs don't serve pre-flush data
+      // without the cleared buffer.
+      for (final tf in const ['day', 'week', 'month', 'year']) {
+        await prefs.remove('stats_cache_${uid}_$tf');
+        await prefs.remove('stats_cache_ts_${uid}_$tf');
+      }
+      ref.read(statsProvider.notifier).onBufferFlushed();
+      if (lifetimeSeconds > 0 && _cachedUserDocUid == uid && _cachedUserDocData != null) {
+        final curLife = ((_cachedUserDocData!['lifetimeTotalSeconds'] ?? 0) as num).toInt();
+        _cachedUserDocData = {
+          ..._cachedUserDocData!,
+          'lifetimeTotalSeconds': curLife + lifetimeSeconds,
+        };
+      }
+      if (kDebugMode) {
+        debugPrint('[Auth] Flushed buffered stats: ${songs.length} songs, ${artists.length} artists, ${lifetimeSeconds}s');
+      }
     } catch (e) {
-      // ignore: avoid_print
-      debugPrint('[Auth] Direct stats update failed: $e');
+      debugPrint('[Auth] Buffered stats flush failed (will retry on next open): $e');
     }
   }
 
   // ── Logout ──
   Future<void> logout() async {
+    final uid = _auth.currentUser?.uid;
+    if (uid != null) {
+      await flushPendingStats(uid);
+    }
+    _cachedUserDocData = null;
+    _cachedUserDocUid = null;
     if (kIsWeb || (!Platform.isWindows && !Platform.isLinux)) {
       await _googleSignIn.signOut();
     }

@@ -138,6 +138,13 @@ class _PulseAppState extends ConsumerState<PulseApp> with WidgetsBindingObserver
     // Only track when user actively opens the app, not when they minimize it
     if (state == AppLifecycleState.resumed) {
       ref.read(authProvider.notifier).updateLastActive();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // Flush any locally buffered playback stats so closing/switching devices never loses data
+      final uid = ref.read(authProvider).user?.uid;
+      if (uid != null) {
+        ref.read(authProvider.notifier).flushPendingStats(uid);
+      }
     }
   }
 
